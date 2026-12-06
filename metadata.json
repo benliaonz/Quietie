@@ -1,0 +1,6 @@
+{
+  "name": "Quietie",
+  "description": "Local-first Android personal interruption manager — Quiet on your terms. (Stage A Design Preview)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

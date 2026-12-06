@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Quietie</string>
+    <string name="poc_notification_listener_label">Quietie Notification Monitor</string>
+    <string name="poc_qs_tile_label">Quietie</string>
+    <string name="poc_widget_mini_label">Quietie · 1×1 Mini</string>
+    <string name="poc_widget_mini_desc">One-tap Quietie switch between Normal and Quiet.</string>
+    <string name="poc_widget_classic_label">Quietie · 2×1 Classic</string>
+    <string name="poc_widget_classic_desc">Profile label and one-tap Quietie toggle.</string>
+    <string name="poc_widget_profiles_label">Quietie · 4×2 Profiles</string>
+    <string name="poc_widget_profiles_desc">Direct switch between Normal, Quiet, and custom profiles.</string>
+    <string name="poc_widget_tap_to_switch">Tap to switch</string>
+    <string name="poc_state_normal">Normal</string>
+    <string name="poc_state_quiet">Quiet</string>
+    <string name="poc_state_check">Check</string>
+    <string name="poc_state_limited">Limited</string>
+</resources>
