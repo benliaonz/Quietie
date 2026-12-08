@@ -13,7 +13,10 @@ import com.example.poc.data.ManagedContactEntity
 import com.example.poc.data.PocScheduleEntity
 import com.example.poc.data.ProfileEntity
 import com.example.poc.data.QuietieLiveState
+import com.example.poc.data.QuietieStateStore
 import com.example.poc.data.QuietieUserPreferences
+import com.example.BuildConfig
+import com.example.poc.domain.AuthorAccessGuard
 import com.example.poc.domain.EffectiveModeState
 import com.example.poc.domain.EntitlementEvaluation
 import com.example.poc.domain.EntitlementStatus
@@ -26,8 +29,22 @@ import com.example.poc.domain.QuietieEntitlementEngine
 import com.example.poc.domain.RestorePlanItem
 import com.example.poc.domain.ScheduleEvaluationEngine
 import com.example.poc.domain.ScheduleSpec
+import com.example.poc.permission.DeviceCompatibilityAdvisor
+import com.example.poc.permission.DeviceOemFamily
+import com.example.poc.permission.FunctionalCheckResult
+import com.example.poc.permission.ManagedPermission
+import com.example.poc.permission.OnboardingStage
+import com.example.poc.permission.PermissionGateReport
+import com.example.poc.permission.PermissionIntentRoute
+import com.example.poc.permission.PermissionState
+import com.example.poc.permission.PermissionVerificationGate
+import com.example.poc.permission.PermissionVerificationInputs
+import com.example.poc.platform.AudioHapticPocAdapter
 import com.example.poc.platform.DeviceEnvironmentSnapshot
+import com.example.poc.platform.PlaybackPreviewResult
+import com.example.poc.platform.QuietieNotificationListenerService
 import com.example.poc.platform.QuietiePocCoordinator
+import com.example.poc.platform.QuietieWidgetLocale
 import com.example.stagea.AlertBehavior
 import com.example.stagea.EntitlementPreviewMode
 import com.example.stagea.OtherRulePolicy
@@ -45,12 +62,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,13 +91,38 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     val userPrefs: StateFlow<QuietieUserPreferences> = coordinator.stateStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QuietieUserPreferences())
 
-    val apps: StateFlow<List<PreviewAppRule>> = db.managedAppDao().observeAll()
-        .map { rows -> rows.map { it.toUiModel() } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QuietiePreviewFixtures.initialApps)
+    private val _pendingRemovedAppIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _pendingRemovedPersonIds = MutableStateFlow<Set<String>>(emptySet())
 
-    val people: StateFlow<List<PreviewPersonRule>> = db.managedContactDao().observeAll()
-        .map { rows -> rows.map { it.toUiModel() } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QuietiePreviewFixtures.initialPeople)
+    val apps: StateFlow<List<PreviewAppRule>> = combine(
+        db.managedAppDao().observeAll().onEach { rows ->
+            val currentIds = rows.asSequence().map { it.packageName }.toSet()
+            _pendingRemovedAppIds.update { pending ->
+                if (pending.isEmpty()) pending else pending.intersect(currentIds)
+            }
+        },
+        _pendingRemovedAppIds,
+    ) { rows, removedIds ->
+        rows.asSequence()
+            .filterNot { it.packageName in removedIds }
+            .map { it.toUiModel() }
+            .toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val people: StateFlow<List<PreviewPersonRule>> = combine(
+        db.managedContactDao().observeAll().onEach { rows ->
+            val currentIds = rows.asSequence().map { it.contactId }.toSet()
+            _pendingRemovedPersonIds.update { pending ->
+                if (pending.isEmpty()) pending else pending.intersect(currentIds)
+            }
+        },
+        _pendingRemovedPersonIds,
+    ) { rows, removedIds ->
+        rows.asSequence()
+            .filterNot { it.contactId in removedIds }
+            .map { it.toUiModel() }
+            .toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val profiles: StateFlow<List<PreviewProfile>> = db.profileDao().observeAll()
         .map { rows -> rows.map { it.toUiModel() } }
@@ -126,12 +173,149 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingDndAction = MutableStateFlow<PendingDndAction?>(null)
     val pendingDndAction: StateFlow<PendingDndAction?> = _pendingDndAction.asStateFlow()
 
+    val oemFamily: DeviceOemFamily = DeviceCompatibilityAdvisor.detectOemFamily()
+
+    private val _requestingPermission = MutableStateFlow<ManagedPermission?>(null)
+    val requestingPermission: StateFlow<ManagedPermission?> = _requestingPermission.asStateFlow()
+
+    private val _verifyingPermission = MutableStateFlow<ManagedPermission?>(null)
+    val verifyingPermission: StateFlow<ManagedPermission?> = _verifyingPermission.asStateFlow()
+
+    private val _permissionGateReport = MutableStateFlow(
+        PermissionVerificationGate.evaluate(
+            PermissionVerificationInputs(
+                dndGranted = _envSnapshot.value.dndGranted,
+                dndPreviouslyGranted = false,
+                dndRuleExists = false,
+                dndRuleUserDisabled = false,
+                dndFunctionalVerified = false,
+                dndFunctionalFailed = false,
+                listenerGranted = _envSnapshot.value.listenerEnabledInSettings,
+                listenerConnected = _envSnapshot.value.listenerBoundLive,
+                callScreeningRoleHeld = _envSnapshot.value.callScreeningRoleHeld,
+                usageAccessGranted = _envSnapshot.value.usageAccessGranted,
+            ),
+        ),
+    )
+    val permissionGateReport: StateFlow<PermissionGateReport> = _permissionGateReport.asStateFlow()
+
+    private val _functionalCheckResult = MutableStateFlow<FunctionalCheckResult?>(null)
+    val functionalCheckResult: StateFlow<FunctionalCheckResult?> = _functionalCheckResult.asStateFlow()
+
+    private val _dndRecoveryNeeded = MutableStateFlow(false)
+    val dndRecoveryNeeded: StateFlow<Boolean> = _dndRecoveryNeeded.asStateFlow()
+
+    private val _revokedAlertPending = MutableStateFlow(false)
+    val revokedAlertPending: StateFlow<Boolean> = _revokedAlertPending.asStateFlow()
+
+    private var revokedNoticeAlreadyShown = false
+    private var resumeVerificationJob: Job? = null
+    private var externalDndSyncJob: Job? = null
+    private var autoHealAttemptedThisSession = false
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             seedBuiltInDataIfFirstLaunch()
+            val initPrefs = coordinator.stateStore.readPreferences()
+            QuietieWidgetLocale.saveLanguageCode(getApplication(), initPrefs.languageCode)
+            restorePersistedPermissionHandoff()
             loadLauncherApps()
             coordinator.reconcileSchedulesAndOverride()
+            coordinator.syncWithSystemDndState()
+            coordinator.refreshActiveDndPolicyIfQuiet()
+            coordinator.syncExternalSurfaces(coordinator.stateStore.readSnapshot())
             refreshProbesInternal()
+            autoHealStaleRuleOnUnsupportedOemIfNeeded()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            QuietieNotificationListenerService.isConnected.collect {
+                refreshProbesInternal()
+            }
+        }
+    }
+
+    /**
+     * On OEMs without Android 15's per-rule Zen settings screen (e.g. OPPO ColorOS),
+     * a stale disabled rule left from an earlier build or OS pause cannot be toggled in Settings.
+     * When DND access is already granted, silently repair and verify Quietie's own rule once so
+     * Home settles cleanly into Normal without a false warning ring.
+     */
+    private suspend fun autoHealStaleRuleOnUnsupportedOemIfNeeded(): Boolean {
+        if (autoHealAttemptedThisSession) return false
+        val dndGranted = coordinator.dndAdapter.isPolicyAccessGranted()
+        val report = _permissionGateReport.value
+        if (!dndGranted || !report.dndUserDisabledDetected) return false
+        val currentRuleId = coordinator.stateStore.readSnapshot().ownedZenRuleId
+        if (coordinator.intentRouter.supportsDirectZenRuleSettings(currentRuleId)) return false
+
+        autoHealAttemptedThisSession = true
+        val keepQuiet = liveState.value.effectiveMode == EffectiveModeState.QUIET
+        val repaired = coordinator.repairAndVerifyDndRule(keepQuietActive = keepQuiet)
+        _functionalCheckResult.value = repaired
+        refreshProbesInternal(dndFunctionalFailed = !repaired.passed && !repaired.userDisabledRule)
+        return repaired.passed
+    }
+
+    fun supportsDirectZenRuleSettings(): Boolean {
+        val currentRuleId = liveState.value.ownedZenRuleId
+        return coordinator.intentRouter.supportsDirectZenRuleSettings(currentRuleId)
+    }
+
+    /**
+     * Explicit 1-tap in-app repair for a paused/stale Quietie AutomaticZenRule.
+     * Never loops the user back to an already-granted DND Access list.
+     */
+    fun repairAndVerifyDndRule(
+        activateQuietAfterRepair: Boolean = false,
+        onCompleted: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        viewModelScope.launch {
+            _verifyingPermission.value = ManagedPermission.DND_CORE
+            _dndRecoveryNeeded.value = false
+            withContext(Dispatchers.IO) { refreshProbesInternal() }
+            delay(260L)
+            val result = withContext(Dispatchers.IO) {
+                coordinator.repairAndVerifyDndRule(keepQuietActive = activateQuietAfterRepair)
+            }
+            _functionalCheckResult.value = result
+            _verifyingPermission.value = null
+            if (result.passed) {
+                revokedNoticeAlreadyShown = false
+                _revokedAlertPending.value = false
+                _dndRecoveryNeeded.value = false
+            }
+            withContext(Dispatchers.IO) {
+                refreshProbesInternal(dndFunctionalFailed = !result.passed && !result.userDisabledRule)
+            }
+            onCompleted(result.passed, result.detail)
+        }
+    }
+
+    private suspend fun restorePersistedPermissionHandoff() {
+        val prefs = coordinator.stateStore.readPreferences()
+        val now = System.currentTimeMillis()
+        if (prefs.awaitingPermissionName != null &&
+            DndReturnHandoffCodec.isWithinTtl(prefs.awaitingPermissionSinceMillis, now)
+        ) {
+            val restored = runCatching { ManagedPermission.valueOf(prefs.awaitingPermissionName) }.getOrNull()
+            if (restored != null && _requestingPermission.value == null) {
+                _requestingPermission.value = restored
+            }
+        } else if (prefs.awaitingPermissionName != null) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(awaitingPermissionName = null, awaitingPermissionSinceMillis = 0L)
+            }
+        }
+
+        val restoredAction = DndReturnHandoffCodec.decode(prefs.pendingDndActionEncoded)
+        if (restoredAction != null && _pendingDndAction.value == null) {
+            if (DndReturnHandoffCodec.isWithinTtl(prefs.awaitingPermissionSinceMillis, now) ||
+                prefs.awaitingPermissionSinceMillis == 0L
+            ) {
+                _pendingDndAction.value = restoredAction
+            } else {
+                coordinator.stateStore.updatePreferences { it.copy(pendingDndActionEncoded = null) }
+            }
         }
     }
 
@@ -165,20 +349,32 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 ),
             )
         }
-        if (db.managedAppDao().getAllOnce().isEmpty()) {
-            db.managedAppDao().upsertAll(
-                QuietiePreviewFixtures.initialApps.mapIndexed { idx, app ->
-                    app.toEntity(sortOrder = idx)
-                },
-            )
+
+        val currentPrefs = coordinator.stateStore.readPreferences()
+        if (!currentPrefs.initialSeedDone) {
+            if (db.managedAppDao().getAllOnce().isEmpty()) {
+                db.managedAppDao().upsertAll(
+                    QuietiePreviewFixtures.initialApps.mapIndexed { idx, app ->
+                        app.toEntity(sortOrder = idx)
+                    },
+                )
+            }
+            val existingContacts = db.managedContactDao().getAllOnce()
+            val legacyDefaultIds = setOf("emma", "mum", "peter")
+            if (existingContacts.isEmpty() || existingContacts.map { it.contactId }.toSet() == legacyDefaultIds) {
+                if (existingContacts.isNotEmpty()) {
+                    db.managedContactDao().deleteById("mum")
+                    db.managedContactDao().deleteById("peter")
+                }
+                db.managedContactDao().upsertAll(
+                    QuietiePreviewFixtures.initialPeople.mapIndexed { idx, p ->
+                        p.toEntity(sortOrder = idx)
+                    },
+                )
+            }
+            coordinator.stateStore.updatePreferences { it.copy(initialSeedDone = true) }
         }
-        if (db.managedContactDao().getAllOnce().isEmpty()) {
-            db.managedContactDao().upsertAll(
-                QuietiePreviewFixtures.initialPeople.mapIndexed { idx, p ->
-                    p.toEntity(sortOrder = idx)
-                },
-            )
-        }
+
         db.profileDao().getAllOnce().firstOrNull { it.id == "quiet" }?.let { quiet ->
             _otherAppsPolicy.value = runCatching { OtherRulePolicy.valueOf(quiet.otherAppsPolicy) }
                 .getOrDefault(OtherRulePolicy.SYSTEM_DEFAULT)
@@ -208,49 +404,420 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun setPendingDndAction(action: PendingDndAction?) {
+        _pendingDndAction.value = action
+        val encoded = DndReturnHandoffCodec.encode(action)
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(pendingDndActionEncoded = encoded)
+            }
+        }
+    }
+
     fun clearPendingDndAction() {
         _pendingDndAction.value = null
+        _requestingPermission.value = null
+        _dndRecoveryNeeded.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    awaitingPermissionName = null,
+                    awaitingPermissionSinceMillis = 0L,
+                    pendingDndActionEncoded = null,
+                )
+            }
+        }
+    }
+
+    fun dismissRevokedAlert() {
+        revokedNoticeAlreadyShown = true
+        _revokedAlertPending.value = false
+    }
+
+    fun clearFunctionalCheckResult() {
+        _functionalCheckResult.value = null
     }
 
     /**
-     * Automatically refreshes live OS permission probes when returning from Android Settings.
-     * If Do Not Disturb access was just granted, completes any pending Quiet/Profile/Quick Quiet
-     * activation automatically with zero extra user taps, and clears any stale CHECK state.
+     * Marks a permission as REQUESTING (persisted across ColorOS/Android process death)
+     * and resolves the shortest supported Android 15+ route.
      */
-    fun onAppResumed(onDndGrantCompleted: () -> Unit = {}) {
-        viewModelScope.launch {
-            val dndGranted = withContext(Dispatchers.IO) {
-                refreshProbesInternal()
-                coordinator.dndAdapter.isPolicyAccessGranted()
+    fun preparePermissionRoute(permission: ManagedPermission): PermissionIntentRoute {
+        _requestingPermission.value = permission
+        _dndRecoveryNeeded.value = false
+        val now = System.currentTimeMillis()
+        val route = when (permission) {
+            ManagedPermission.DND_CORE -> coordinator.intentRouter.resolveDndAccessRoute()
+            ManagedPermission.NOTIFICATION_LISTENER -> coordinator.intentRouter.resolveNotificationListenerRoute()
+            ManagedPermission.CALL_SCREENING -> coordinator.intentRouter.resolveCallScreeningRoleRoute()
+            ManagedPermission.USAGE_ACCESS -> coordinator.intentRouter.resolveUsageAccessRoute()
+            ManagedPermission.POST_NOTIFICATIONS -> PermissionIntentRoute(null, "Runtime prompt", true, true, false)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    awaitingPermissionName = permission.name,
+                    awaitingPermissionSinceMillis = now,
+                )
             }
-            if (!dndGranted) return@launch
+            refreshProbesInternal()
+        }
+        return route
+    }
 
-            val pending = _pendingDndAction.value
-            if (pending != null) {
-                _pendingDndAction.value = null
+    fun resolveQuietieRuleSettingsRoute(): PermissionIntentRoute {
+        _requestingPermission.value = ManagedPermission.DND_CORE
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    awaitingPermissionName = ManagedPermission.DND_CORE.name,
+                    awaitingPermissionSinceMillis = now,
+                )
+            }
+            refreshProbesInternal()
+        }
+        return coordinator.intentRouter.resolveQuietieZenRuleRoute(liveState.value.ownedZenRuleId)
+    }
+
+    /**
+     * Persisted OnboardingStateMachine transitions (survives process death & reboot).
+     */
+    fun setOnboardingStage(stage: OnboardingStage) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    onboardingStageName = stage.name,
+                    onboardingCompleted = stage == OnboardingStage.COMPLETED,
+                    onboardingPaused = false,
+                )
+            }
+        }
+    }
+
+    fun pauseOnboardingToLimitedHome() {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    onboardingCompleted = false,
+                    onboardingPaused = true,
+                )
+            }
+        }
+    }
+
+    fun resumeOnboardingFromFirstIncomplete() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = coordinator.evaluatePermissionGate()
+            _permissionGateReport.value = report
+            val savedStage = runCatching {
+                OnboardingStage.valueOf(coordinator.stateStore.readPreferences().onboardingStageName)
+            }.getOrDefault(OnboardingStage.WELCOME)
+            val resumeTarget = if (!report.isCoreQuietReady && savedStage.stageNumber >= OnboardingStage.ENABLE_CORE_DND.stageNumber) {
+                OnboardingStage.ENABLE_CORE_DND
+            } else if (savedStage == OnboardingStage.COMPLETED) {
+                OnboardingStage.ENABLE_CORE_DND
+            } else {
+                savedStage
+            }
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    onboardingCompleted = false,
+                    onboardingPaused = false,
+                    onboardingStageName = resumeTarget.name,
+                )
+            }
+        }
+    }
+
+    fun completeOnboardingKeepNormal() {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    onboardingCompleted = true,
+                    onboardingStageName = OnboardingStage.COMPLETED.name,
+                    onboardingPaused = false,
+                )
+            }
+            // V1.2 Section 11: Keep initial operating state as Normal until user explicitly activates Quiet
+            val current = coordinator.stateStore.readSnapshot()
+            if (current.effectiveMode != EffectiveModeState.QUIET) {
+                val updated = coordinator.stateStore.updateState {
+                    it.copy(
+                        effectiveMode = EffectiveModeState.NORMAL,
+                        activeProfileId = "normal",
+                        activeProfileName = "Normal",
+                        lastStatusNote = if (coordinator.dndAdapter.isPolicyAccessGranted()) {
+                            "Ready in Normal. Tap Quiet whenever you need focus."
+                        } else {
+                            "Setup paused · Allow Do Not Disturb when ready."
+                        },
+                    )
+                }
+                coordinator.syncExternalSurfaces(updated)
+            }
+            refreshProbesInternal()
+        }
+    }
+
+    fun restartOnboardingFlow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    onboardingCompleted = false,
+                    onboardingPaused = false,
+                    onboardingStageName = OnboardingStage.WELCOME.name,
+                )
+            }
+            refreshProbesInternal()
+        }
+    }
+
+    fun runSafeDndCheck() {
+        viewModelScope.launch {
+            _verifyingPermission.value = ManagedPermission.DND_CORE
+            withContext(Dispatchers.IO) { refreshProbesInternal() }
+            delay(320L)
+            val keepQuiet = liveState.value.effectiveMode == EffectiveModeState.QUIET
+            val result = withContext(Dispatchers.IO) {
+                coordinator.verifyDndFunctionally(keepQuietActive = keepQuiet)
+            }
+            _functionalCheckResult.value = result
+            _verifyingPermission.value = null
+            withContext(Dispatchers.IO) {
+                refreshProbesInternal(dndFunctionalFailed = !result.passed && !result.userDisabledRule)
+            }
+        }
+    }
+
+    fun runLocalListenerSelfTest() {
+        viewModelScope.launch {
+            _verifyingPermission.value = ManagedPermission.NOTIFICATION_LISTENER
+            withContext(Dispatchers.IO) { refreshProbesInternal() }
+            val result = withContext(Dispatchers.IO) {
+                coordinator.verificationEngine.runLocalListenerSelfTest()
+            }
+            _functionalCheckResult.value = result
+            _verifyingPermission.value = null
+            withContext(Dispatchers.IO) { refreshProbesInternal() }
+        }
+    }
+
+    fun reconnectNotificationListener() {
+        viewModelScope.launch(Dispatchers.IO) {
+            QuietieNotificationListenerService.requestRebindManually(getApplication())
+            delay(350L)
+            refreshProbesInternal()
+        }
+    }
+
+    /**
+     * Automatically verifies authoritative Android OS permission and functional readiness
+     * whenever the user returns from Android Settings (V1.2 Section 8).
+     * Persists handoff across OEM process recreation, polls briefly for ColorOS propagation delay,
+     * and never leaves a stale permission prompt open after DND is granted.
+     */
+    fun onAppResumed(
+        onDndGrantCompleted: () -> Unit = {},
+        onDndRecoveryNeeded: () -> Unit = {},
+    ) {
+        resumeVerificationJob?.cancel()
+        resumeVerificationJob = viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val persistedPrefs = withContext(Dispatchers.IO) { coordinator.stateStore.readPreferences() }
+            val persistedReturn = if (persistedPrefs.awaitingPermissionName != null &&
+                DndReturnHandoffCodec.isWithinTtl(persistedPrefs.awaitingPermissionSinceMillis, now)
+            ) {
+                runCatching { ManagedPermission.valueOf(persistedPrefs.awaitingPermissionName) }.getOrNull()
+            } else {
+                null
+            }
+            val returnedFrom = _requestingPermission.value ?: persistedReturn
+            val restoredPending = _pendingDndAction.value
+                ?: DndReturnHandoffCodec.decode(persistedPrefs.pendingDndActionEncoded)
+            if (restoredPending != null && _pendingDndAction.value == null) {
+                _pendingDndAction.value = restoredPending
+            }
+
+            if (returnedFrom != null) {
+                _requestingPermission.value = null
+                _verifyingPermission.value = returnedFrom
                 withContext(Dispatchers.IO) {
-                    val now = System.currentTimeMillis() + 500L
-                    when (pending) {
-                        PendingDndAction.ToggleQuiet ->
-                            coordinator.toggleMode(source = "Home Switch", nowMillis = now)
-                        is PendingDndAction.ActivateProfile ->
-                            coordinator.activateProfile(
-                                profileId = pending.profile.id,
-                                profileName = pending.profile.name,
-                                source = "Profiles Tab",
-                                nowMillis = now,
-                            )
-                        is PendingDndAction.StartQuickQuiet ->
-                            coordinator.startQuickQuiet(
-                                durationLabel = pending.durationLabel,
-                                durationMillis = parseDurationLabelToMillis(pending.durationLabel),
-                                nowMillis = now,
-                            )
+                    coordinator.stateStore.updatePreferences {
+                        it.copy(awaitingPermissionName = null, awaitingPermissionSinceMillis = 0L)
                     }
                     refreshProbesInternal()
                 }
-                onDndGrantCompleted()
-            } else if (liveState.value.effectiveMode == EffectiveModeState.CHECK) {
+            }
+
+            if (returnedFrom == ManagedPermission.DND_CORE) {
+                // Brief OEM-resilient retry poll (e.g., OPPO ColorOS propagation delay after Settings toggle)
+                val dndGranted = withContext(Dispatchers.IO) {
+                    DndReturnHandoffCodec.pollUntilGranted(
+                        maxAttempts = 5,
+                        retryDelayMs = 300L,
+                    ) {
+                        coordinator.syncWithSystemDndState()
+                        coordinator.dndAdapter.isPolicyAccessGranted()
+                    }
+                }
+
+                if (!dndGranted) {
+                    withContext(Dispatchers.IO) {
+                        coordinator.stateStore.updatePreferences {
+                            it.copy(dndRetryCount = it.dndRetryCount + 1)
+                        }
+                        refreshProbesInternal()
+                    }
+                    _verifyingPermission.value = null
+                    _dndRecoveryNeeded.value = true
+                    onDndRecoveryNeeded()
+                    return@launch
+                }
+
+                completeDndVerificationAndPendingAction(
+                    pending = _pendingDndAction.value,
+                    onDndGrantCompleted = onDndGrantCompleted,
+                    onDndRecoveryNeeded = onDndRecoveryNeeded,
+                )
+                return@launch
+            }
+
+            // General resume (or return from Notification Listener / Call Screening / Usage Access)
+            if (returnedFrom != null) {
+                delay(320L)
+            }
+            val dndGranted = withContext(Dispatchers.IO) {
+                coordinator.syncWithSystemDndState()
+                coordinator.dndAdapter.isPolicyAccessGranted()
+            }
+            _verifyingPermission.value = null
+            val report = withContext(Dispatchers.IO) {
+                refreshProbesInternal()
+                _permissionGateReport.value
+            }
+
+            if (report.hasRevokedMandatoryPermission && !revokedNoticeAlreadyShown && userPrefs.value.onboardingCompleted) {
+                _revokedAlertPending.value = true
+            } else if (dndGranted) {
+                if (report.dndUserDisabledDetected) {
+                    val healed = withContext(Dispatchers.IO) { autoHealStaleRuleOnUnsupportedOemIfNeeded() }
+                    if (!healed) return@launch
+                }
+
+                revokedNoticeAlreadyShown = false
+                _revokedAlertPending.value = false
+                _dndRecoveryNeeded.value = false
+
+                // If the user granted DND directly in Settings (even while Home is in Normal),
+                // automatically complete Level B+C verification and pending actions so the sheet never gets stuck.
+                val latestReport = _permissionGateReport.value
+                val dndState = latestReport.record(ManagedPermission.DND_CORE).state
+                if ((dndState != PermissionState.READY && !latestReport.dndUserDisabledDetected) || _pendingDndAction.value != null) {
+                    _verifyingPermission.value = ManagedPermission.DND_CORE
+                    withContext(Dispatchers.IO) { refreshProbesInternal() }
+                    completeDndVerificationAndPendingAction(
+                        pending = _pendingDndAction.value,
+                        onDndGrantCompleted = onDndGrantCompleted,
+                        onDndRecoveryNeeded = onDndRecoveryNeeded,
+                    )
+                    return@launch
+                }
+
+                if (liveState.value.effectiveMode == EffectiveModeState.CHECK && !latestReport.dndUserDisabledDetected) {
+                    withContext(Dispatchers.IO) {
+                        val updated = coordinator.stateStore.updateState {
+                            it.copy(
+                                effectiveMode = EffectiveModeState.NORMAL,
+                                lastStatusNote = "Do Not Disturb access granted. Ready for Quiet.",
+                            )
+                        }
+                        coordinator.syncExternalSurfaces(updated)
+                        refreshProbesInternal()
+                    }
+                }
+                if (!latestReport.dndUserDisabledDetected) {
+                    onDndGrantCompleted()
+                }
+            }
+        }
+    }
+
+    /**
+     * Reactive helper invoked when the DND permission sheet is open and Android reports DND access
+     * became granted externally (e.g., via BroadcastReceiver or Settings return without ON_RESUME handoff).
+     */
+    fun verifyDndIfNeededWhileSheetOpen() {
+        if (_verifyingPermission.value == ManagedPermission.DND_CORE) return
+        viewModelScope.launch {
+            val granted = withContext(Dispatchers.IO) { coordinator.dndAdapter.isPolicyAccessGranted() }
+            if (!granted) return@launch
+            val currentState = _permissionGateReport.value.record(ManagedPermission.DND_CORE).state
+            if (currentState == PermissionState.READY || currentState == PermissionState.RESTRICTED) return@launch
+            _verifyingPermission.value = ManagedPermission.DND_CORE
+            withContext(Dispatchers.IO) { refreshProbesInternal() }
+            completeDndVerificationAndPendingAction(
+                pending = _pendingDndAction.value,
+                onDndGrantCompleted = {},
+                onDndRecoveryNeeded = {},
+            )
+        }
+    }
+
+    private suspend fun completeDndVerificationAndPendingAction(
+        pending: PendingDndAction?,
+        onDndGrantCompleted: () -> Unit,
+        onDndRecoveryNeeded: () -> Unit,
+    ) {
+        val keepQuiet = liveState.value.effectiveMode == EffectiveModeState.QUIET
+        val allowRepair = !supportsDirectZenRuleSettings() || pending != null
+        val check = withContext(Dispatchers.IO) {
+            coordinator.verifyDndFunctionally(
+                keepQuietActive = keepQuiet,
+                allowRepairDisabledRule = allowRepair,
+            )
+        }
+        _functionalCheckResult.value = check
+        _verifyingPermission.value = null
+
+        if (!check.passed) {
+            withContext(Dispatchers.IO) {
+                refreshProbesInternal(dndFunctionalFailed = !check.userDisabledRule)
+            }
+            _dndRecoveryNeeded.value = true
+            onDndRecoveryNeeded()
+            return
+        }
+
+        _dndRecoveryNeeded.value = false
+        revokedNoticeAlreadyShown = false
+        _revokedAlertPending.value = false
+
+        if (pending != null) {
+            setPendingDndAction(null)
+            withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis() + 500L
+                when (pending) {
+                    PendingDndAction.ToggleQuiet ->
+                        coordinator.toggleMode(source = "Home Switch", nowMillis = now)
+                    is PendingDndAction.ActivateProfile ->
+                        coordinator.activateProfile(
+                            profileId = pending.profile.id,
+                            profileName = pending.profile.name,
+                            source = "Profiles Tab",
+                            nowMillis = now,
+                        )
+                    is PendingDndAction.StartQuickQuiet ->
+                        coordinator.startQuickQuiet(
+                            durationLabel = pending.durationLabel,
+                            durationMillis = parseDurationLabelToMillis(pending.durationLabel),
+                            nowMillis = now,
+                        )
+                }
+                refreshProbesInternal()
+            }
+        } else {
+            if (liveState.value.effectiveMode == EffectiveModeState.CHECK) {
                 withContext(Dispatchers.IO) {
                     val updated = coordinator.stateStore.updateState {
                         it.copy(
@@ -259,17 +826,44 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                     coordinator.syncExternalSurfaces(updated)
-                    refreshProbesInternal()
                 }
-                onDndGrantCompleted()
+            }
+            withContext(Dispatchers.IO) { refreshProbesInternal() }
+        }
+        onDndGrantCompleted()
+    }
+
+    /**
+     * Called immediately by the foreground BroadcastReceiver whenever Android's system DND
+     * interruption filter or DND policy access changes externally.
+     */
+    fun onSystemDndChangedExternally() {
+        externalDndSyncJob?.cancel()
+        externalDndSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(180L)
+            coordinator.syncWithSystemDndState()
+            refreshProbesInternal()
+            val report = _permissionGateReport.value
+            val dndGranted = coordinator.dndAdapter.isPolicyAccessGranted()
+            if (report.hasRevokedMandatoryPermission && !revokedNoticeAlreadyShown && userPrefs.value.onboardingCompleted) {
+                _revokedAlertPending.value = true
+            } else if (dndGranted) {
+                revokedNoticeAlreadyShown = false
+                _revokedAlertPending.value = false
+                _dndRecoveryNeeded.value = false
             }
         }
     }
 
-    private fun refreshProbesInternal() {
+    private suspend fun refreshProbesInternal(dndFunctionalFailed: Boolean = false) {
         val snap = coordinator.capabilityProbe.snapshotEnvironment()
         _envSnapshot.value = snap
         _capabilities.value = coordinator.capabilityProbe.buildCapabilityReport(snap)
+        _permissionGateReport.value = coordinator.evaluatePermissionGate(
+            requestingPermission = _requestingPermission.value,
+            verifyingPermission = _verifyingPermission.value,
+            dndFunctionalFailed = dndFunctionalFailed,
+        )
     }
 
     fun evaluateEntitlement(nowMillis: Long = System.currentTimeMillis()): EntitlementEvaluation {
@@ -288,13 +882,26 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
 
     fun setThemeMode(mode: QuietieThemeMode) {
         viewModelScope.launch(Dispatchers.IO) {
-            coordinator.stateStore.updatePreferences { it.copy(themeModeName = mode.name) }
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    themeModeName = mode.name,
+                    followSystemDark = false,
+                )
+            }
+        }
+    }
+
+    fun setFollowSystemDark(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences { it.copy(followSystemDark = enabled) }
         }
     }
 
     fun setLanguage(lang: QuietieLanguage) {
+        QuietieWidgetLocale.saveLanguageCode(getApplication(), lang.name)
         viewModelScope.launch(Dispatchers.IO) {
             coordinator.stateStore.updatePreferences { it.copy(languageCode = lang.name) }
+            coordinator.syncExternalSurfaces(coordinator.stateStore.readSnapshot())
         }
     }
 
@@ -329,7 +936,79 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             unpauseAllRules()
-            coordinator.appendLog("ENTITLEMENT", QuietieEntitlementEngine.PRO_PRODUCT_ID, "Pro", "Pro lifetime unlocked locally (Play Billing production release pending store sign-off).")
+            coordinator.appendLog("ENTITLEMENT", QuietieEntitlementEngine.PRO_PRODUCT_ID, "Pro", "Pro lifetime unlocked via Author Testing mode.")
+        }
+    }
+
+    fun isAuthorTestingAvailable(): Boolean = AuthorAccessGuard.isAuthorTestingEnabled(BuildConfig.DEBUG)
+
+    fun verifyAndUnlockAuthorMode(rawCode: String): Boolean {
+        if (!isAuthorTestingAvailable()) return false
+        if (!AuthorAccessGuard.verifyCode(rawCode)) return false
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences { it.copy(authorModeUnlocked = true) }
+            coordinator.appendLog("AUTHOR", "Author Access", "Unlocked", "Author Paid/Free testing panel unlocked.")
+        }
+        return true
+    }
+
+    fun lockAuthorMode() {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences { it.copy(authorModeUnlocked = false) }
+            coordinator.appendLog("AUTHOR", "Author Access", "Locked", "Exited Author testing mode.")
+        }
+    }
+
+    fun authorSwitchToFree() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentApps = db.managedAppDao().getAllOnce()
+            val cappedApps = FreeTierCapEngine.applyCap(
+                items = currentApps,
+                isPro = false,
+                maxFree = FreeTierCapEngine.FREE_MAX_APPS,
+                idSelector = { it.packageName },
+                preferredActiveIds = currentApps.take(FreeTierCapEngine.FREE_MAX_APPS).map { it.packageName }.toSet(),
+                markPaused = { e, paused -> e.copy(pausedByFreeCap = paused) },
+            )
+            db.managedAppDao().upsertAll(cappedApps)
+
+            val currentPeople = db.managedContactDao().getAllOnce()
+            val cappedPeople = FreeTierCapEngine.applyCap(
+                items = currentPeople,
+                isPro = false,
+                maxFree = FreeTierCapEngine.FREE_MAX_PEOPLE,
+                idSelector = { it.contactId },
+                preferredActiveIds = currentPeople.take(FreeTierCapEngine.FREE_MAX_PEOPLE).map { it.contactId }.toSet(),
+                markPaused = { e, paused -> e.copy(pausedByFreeCap = paused) },
+            )
+            db.managedContactDao().upsertAll(cappedPeople)
+
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    entitlementModeName = EntitlementStatus.FREE.name,
+                    trialStartedAtMillis = 0L,
+                    themeModeName = if (it.themeModeName == QuietieThemeMode.SOFT_UI.name || it.themeModeName == QuietieThemeMode.MIDNIGHT.name) {
+                        QuietieThemeMode.ZEN.name
+                    } else {
+                        it.themeModeName
+                    },
+                )
+            }
+            coordinator.appendLog("AUTHOR", "Entitlement", "Free", "Author switched to Free tier (3+3 cap active).")
+        }
+    }
+
+    fun authorSimulateTrialExpired() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val expiredStart = System.currentTimeMillis() - (15L * 24L * 60L * 60L * 1000L)
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    entitlementModeName = EntitlementStatus.TRIAL_ACTIVE.name,
+                    trialStartedAtMillis = expiredStart,
+                    trialReminderDismissed = false,
+                )
+            }
+            coordinator.appendLog("AUTHOR", "Entitlement", "Trial Expired", "Author simulated 14-day trial expiry.")
         }
     }
 
@@ -371,23 +1050,77 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         db.managedContactDao().upsertAll(allPeople)
     }
 
-    fun toggleMainSwitch(onRequireDndAccess: () -> Unit) {
+    fun playUiCue(cue: AudioHapticPocAdapter.UiTactileCue) {
+        coordinator.audioHapticAdapter.playUiCue(cue)
+    }
+
+    /**
+     * Enforces V1.2 Core Principle: Quietie NEVER claims Quiet mode is operational unless
+     * Do Not Disturb access and Quietie's own AutomaticZenRule are verified.
+     */
+    fun toggleMainSwitch(onRequireDndAccess: () -> Unit = {}) {
+        val goingToNormal = liveState.value.effectiveMode == EffectiveModeState.QUIET
+        coordinator.audioHapticAdapter.playUiCue(
+            if (goingToNormal) {
+                AudioHapticPocAdapter.UiTactileCue.SWITCH_TO_NORMAL
+            } else {
+                AudioHapticPocAdapter.UiTactileCue.SWITCH_TO_QUIET
+            },
+        )
         viewModelScope.launch {
-            val needsDnd = withContext(Dispatchers.IO) {
-                liveState.value.effectiveMode != EffectiveModeState.QUIET &&
-                    !coordinator.dndAdapter.isPolicyAccessGranted()
+            if (goingToNormal) {
+                withContext(Dispatchers.IO) {
+                    coordinator.toggleMode(source = "Home Switch")
+                    refreshProbesInternal()
+                }
+                return@launch
             }
-            if (needsDnd) {
-                _pendingDndAction.value = PendingDndAction.ToggleQuiet
+
+            val dndGranted = withContext(Dispatchers.IO) {
+                coordinator.dndAdapter.isPolicyAccessGranted()
+            }
+            if (!dndGranted) {
+                withContext(Dispatchers.IO) {
+                    val updated = coordinator.stateStore.updateState { current ->
+                        current.copy(
+                            effectiveMode = EffectiveModeState.CHECK,
+                            lastToggleEpochMillis = System.currentTimeMillis(),
+                            lastStatusNote = "Allow Do Not Disturb access before activating Quiet mode.",
+                        )
+                    }
+                    coordinator.appendLog(
+                        category = "PVG",
+                        targetLabel = "Home Switch",
+                        statusBadge = "Setup required",
+                        summary = "Blocked false Quiet activation: Do Not Disturb access not yet granted.",
+                    )
+                    coordinator.syncExternalSurfaces(updated)
+                    refreshProbesInternal()
+                }
+                setPendingDndAction(PendingDndAction.ToggleQuiet)
                 onRequireDndAccess()
                 return@launch
             }
+
             val res = withContext(Dispatchers.IO) {
-                coordinator.toggleMode(source = "Home Switch")
+                val out = coordinator.toggleMode(source = "Home Switch")
+                refreshProbesInternal()
+                out
             }
-            refreshProbes()
-            if (res.requiresHealthCheck) {
-                _pendingDndAction.value = PendingDndAction.ToggleQuiet
+            if (res.userDisabledRule) {
+                // User explicitly tapped the Quiet switch while DND access is granted -> repair rule in-app
+                val repaired = withContext(Dispatchers.IO) {
+                    val repair = coordinator.repairAndVerifyDndRule(keepQuietActive = true)
+                    refreshProbesInternal(dndFunctionalFailed = !repair.passed && !repair.userDisabledRule)
+                    repair
+                }
+                _functionalCheckResult.value = repaired
+                if (!repaired.passed) {
+                    setPendingDndAction(PendingDndAction.ToggleQuiet)
+                    onRequireDndAccess()
+                }
+            } else if (res.requiresHealthCheck) {
+                setPendingDndAction(PendingDndAction.ToggleQuiet)
                 onRequireDndAccess()
             }
         }
@@ -399,7 +1132,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 profile.id != "normal" && !coordinator.dndAdapter.isPolicyAccessGranted()
             }
             if (needsDnd) {
-                _pendingDndAction.value = PendingDndAction.ActivateProfile(profile)
+                setPendingDndAction(PendingDndAction.ActivateProfile(profile))
                 onRequireDndAccess()
                 return@launch
             }
@@ -411,8 +1144,27 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             refreshProbes()
-            if (res.requiresHealthCheck) {
-                _pendingDndAction.value = PendingDndAction.ActivateProfile(profile)
+            if (res.userDisabledRule) {
+                val repaired = withContext(Dispatchers.IO) {
+                    val repair = coordinator.repairAndVerifyDndRule(keepQuietActive = false)
+                    if (repair.passed) {
+                        coordinator.activateProfile(
+                            profileId = profile.id,
+                            profileName = profile.name,
+                            source = "Profiles Tab",
+                            nowMillis = System.currentTimeMillis() + 500L,
+                        )
+                    }
+                    refreshProbesInternal(dndFunctionalFailed = !repair.passed && !repair.userDisabledRule)
+                    repair
+                }
+                _functionalCheckResult.value = repaired
+                if (!repaired.passed) {
+                    setPendingDndAction(PendingDndAction.ActivateProfile(profile))
+                    onRequireDndAccess()
+                }
+            } else if (res.requiresHealthCheck) {
+                setPendingDndAction(PendingDndAction.ActivateProfile(profile))
                 onRequireDndAccess()
             }
         }
@@ -425,7 +1177,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 !coordinator.dndAdapter.isPolicyAccessGranted()
             }
             if (needsDnd) {
-                _pendingDndAction.value = PendingDndAction.StartQuickQuiet(durationLabel)
+                setPendingDndAction(PendingDndAction.StartQuickQuiet(durationLabel))
                 onRequireDndAccess()
                 return@launch
             }
@@ -433,8 +1185,26 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 coordinator.startQuickQuiet(durationLabel = durationLabel, durationMillis = durationMs)
             }
             refreshProbes()
-            if (res.requiresHealthCheck) {
-                _pendingDndAction.value = PendingDndAction.StartQuickQuiet(durationLabel)
+            if (res.userDisabledRule) {
+                val repaired = withContext(Dispatchers.IO) {
+                    val repair = coordinator.repairAndVerifyDndRule(keepQuietActive = false)
+                    if (repair.passed) {
+                        coordinator.startQuickQuiet(
+                            durationLabel = durationLabel,
+                            durationMillis = durationMs,
+                            nowMillis = System.currentTimeMillis() + 500L,
+                        )
+                    }
+                    refreshProbesInternal(dndFunctionalFailed = !repair.passed && !repair.userDisabledRule)
+                    repair
+                }
+                _functionalCheckResult.value = repaired
+                if (!repaired.passed) {
+                    setPendingDndAction(PendingDndAction.StartQuickQuiet(durationLabel))
+                    onRequireDndAccess()
+                }
+            } else if (res.requiresHealthCheck) {
+                setPendingDndAction(PendingDndAction.StartQuickQuiet(durationLabel))
                 onRequireDndAccess()
             }
         }
@@ -443,6 +1213,8 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     // --- App CRUD (Persisted in Room) ---
 
     fun addApps(newApps: List<PreviewAppRule>) {
+        val addedIds = newApps.map { it.id }.toSet()
+        _pendingRemovedAppIds.update { it - addedIds }
         viewModelScope.launch(Dispatchers.IO) {
             val existing = db.managedAppDao().getAllOnce()
             val startOrder = existing.size
@@ -485,14 +1257,25 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun removeApp(appId: String) {
+        _pendingRemovedAppIds.update { it + appId }
         viewModelScope.launch(Dispatchers.IO) {
             db.managedAppDao().deleteByPackage(appId)
+        }
+    }
+
+    fun restoreRemovedApp(app: PreviewAppRule) {
+        _pendingRemovedAppIds.update { it - app.id }
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedAppDao().getAllOnce()
+            db.managedAppDao().upsert(app.toEntity(sortOrder = existing.size))
         }
     }
 
     // --- People / Contact CRUD (Persisted in Room) ---
 
     fun addPeople(newPeople: List<PreviewPersonRule>) {
+        val addedIds = newPeople.map { it.id }.toSet()
+        _pendingRemovedPersonIds.update { it - addedIds }
         viewModelScope.launch(Dispatchers.IO) {
             val existing = db.managedContactDao().getAllOnce()
             val startOrder = existing.size
@@ -503,12 +1286,14 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 p.copy(pausedByFreeCap = pause).toEntity(sortOrder = startOrder + idx)
             }
             db.managedContactDao().upsertAll(toInsert)
+            coordinator.refreshActiveDndPolicyIfQuiet()
         }
     }
 
     fun importPickedContactUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val picked = coordinator.appsContactsAdapter.resolvePickedContact(uri) ?: return@launch
+            _pendingRemovedPersonIds.update { it - picked.lookupUriString }
             val existing = db.managedContactDao().getAllOnce()
             if (existing.any { it.contactId == picked.lookupUriString }) return@launch
             val isPro = evaluateEntitlement().hasProAccess
@@ -520,18 +1305,23 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                     initial = picked.displayName.firstOrNull()?.uppercase() ?: "?",
                     behaviorName = AlertBehavior.RING.name,
                     isVip = picked.isStarred,
-                    ringtoneName = if (picked.currentCustomRingtone != null) "Custom" else "System Default",
-                    hapticLabel = "Unavailable · Check",
+                    ringtoneName = if (picked.currentCustomRingtone != null) "Custom" else "Sunrise",
+                    hapticLabel = "Device support required",
                     pausedByFreeCap = pause,
                     revision = 1,
                     sortOrder = existing.size,
+                    phoneNumber = picked.phoneNumber,
+                    overrideSoundSettings = false,
+                    priorityLevel = 0.42f,
+                    hasActiveIndicator = true,
                 ),
             )
+            coordinator.refreshActiveDndPolicyIfQuiet()
             coordinator.appendLog(
                 category = "CONTACTS",
                 targetLabel = picked.displayName,
-                statusBadge = "Picked (0 perm)",
-                summary = "Added contact via zero-permission Android picker (Starred=${picked.isStarred}).",
+                statusBadge = if (picked.phoneNumber.isNotBlank()) "Picked + Number" else "Picked (0 perm)",
+                summary = "Added contact via zero-permission Android picker (hasPhone=${picked.phoneNumber.isNotBlank()}, Starred=${picked.isStarred}).",
             )
         }
     }
@@ -539,14 +1329,70 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     fun updatePersonBehavior(personId: String, behavior: AlertBehavior) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
-            db.managedContactDao().upsert(existing.copy(behaviorName = behavior.name, revision = existing.revision + 1))
+            val clearOverride = behavior == AlertBehavior.SILENT || behavior == AlertBehavior.VIBRATE
+            db.managedContactDao().upsert(
+                existing.copy(
+                    behaviorName = behavior.name,
+                    isVip = if (clearOverride) false else existing.isVip,
+                    overrideSoundSettings = if (clearOverride) false else existing.overrideSoundSettings,
+                    revision = existing.revision + 1,
+                ),
+            )
+            coordinator.refreshActiveDndPolicyIfQuiet()
         }
     }
 
     fun togglePersonVip(personId: String) {
+        coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
         viewModelScope.launch(Dispatchers.IO) {
             val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
-            db.managedContactDao().upsert(existing.copy(isVip = !existing.isVip, revision = existing.revision + 1))
+            val nextVip = !existing.isVip
+            db.managedContactDao().upsert(
+                existing.copy(
+                    isVip = nextVip,
+                    behaviorName = if (nextVip && existing.behaviorName == AlertBehavior.SILENT.name) {
+                        AlertBehavior.RING.name
+                    } else {
+                        existing.behaviorName
+                    },
+                    revision = existing.revision + 1,
+                ),
+            )
+            coordinator.refreshActiveDndPolicyIfQuiet()
+        }
+    }
+
+    fun togglePersonOverrideSound(personId: String) {
+        coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
+            val nextOverride = !existing.overrideSoundSettings
+            db.managedContactDao().upsert(
+                existing.copy(
+                    overrideSoundSettings = nextOverride,
+                    behaviorName = if (nextOverride && existing.behaviorName == AlertBehavior.SILENT.name) {
+                        AlertBehavior.RING.name
+                    } else {
+                        existing.behaviorName
+                    },
+                    revision = existing.revision + 1,
+                ),
+            )
+            coordinator.refreshActiveDndPolicyIfQuiet()
+        }
+    }
+
+    fun updatePersonPriorityLevel(personId: String, level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
+            db.managedContactDao().upsert(
+                existing.copy(
+                    priorityLevel = clamped,
+                    overrideSoundSettings = existing.overrideSoundSettings || clamped >= 0.6f,
+                    revision = existing.revision + 1,
+                ),
+            )
         }
     }
 
@@ -558,8 +1404,20 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun removePerson(personId: String) {
+        _pendingRemovedPersonIds.update { it + personId }
         viewModelScope.launch(Dispatchers.IO) {
             db.managedContactDao().deleteById(personId)
+            coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+            coordinator.refreshActiveDndPolicyIfQuiet()
+        }
+    }
+
+    fun restoreRemovedPerson(person: PreviewPersonRule) {
+        _pendingRemovedPersonIds.update { it - person.id }
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce()
+            db.managedContactDao().upsert(person.toEntity(sortOrder = existing.size))
+            coordinator.refreshActiveDndPolicyIfQuiet()
         }
     }
 
@@ -614,6 +1472,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                     revision = quiet.revision + 1,
                 ),
             )
+            coordinator.refreshActiveDndPolicyIfQuiet()
         }
     }
 
@@ -689,6 +1548,31 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun previewSoundAsync(
+        name: String,
+        isRingtone: Boolean,
+        onResult: (PlaybackPreviewResult) -> Unit,
+    ) {
+        val kind = if (isRingtone) "RINGTONE" else "NOTIFICATION"
+        val safUri = customAudioAssets.value.firstOrNull {
+            it.kind == kind && it.displayName.equals(name, ignoreCase = true)
+        }?.uriString
+        viewModelScope.launch(Dispatchers.Default) {
+            val res = coordinator.audioHapticAdapter.previewNotificationTone(
+                toneLabel = name,
+                isRingtone = isRingtone,
+                customUriString = safUri,
+                auditionOnMedia = true,
+            )
+            withContext(Dispatchers.IO) {
+                coordinator.appendLog("AUDIO", name, if (res.started) "Played" else "Muted", res.note)
+            }
+            withContext(Dispatchers.Main) {
+                onResult(res)
+            }
+        }
+    }
+
     fun previewSound(name: String, isRingtone: Boolean): String {
         val kind = if (isRingtone) "RINGTONE" else "NOTIFICATION"
         val safUri = customAudioAssets.value.firstOrNull {
@@ -698,9 +1582,10 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             toneLabel = name,
             isRingtone = isRingtone,
             customUriString = safUri,
+            auditionOnMedia = true,
         )
         viewModelScope.launch(Dispatchers.IO) {
-            coordinator.appendLog("AUDIO", name, if (res.started) "Played" else "Respected OS", res.note)
+            coordinator.appendLog("AUDIO", name, if (res.started) "Played" else "Muted", res.note)
         }
         return res.note
     }
@@ -711,6 +1596,18 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             coordinator.appendLog("HAPTIC", pattern.displayName, if (res.started) "Played" else "Unavailable", res.note)
         }
         return res.note
+    }
+
+    fun previewHapticAsync(pattern: HapticPatternSpec, onResult: (PlaybackPreviewResult) -> Unit) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val res = coordinator.audioHapticAdapter.previewHaptic(pattern)
+            withContext(Dispatchers.IO) {
+                coordinator.appendLog("HAPTIC", pattern.displayName, if (res.started) "Played" else "Unavailable", res.note)
+            }
+            withContext(Dispatchers.Main) {
+                onResult(res)
+            }
+        }
     }
 
     fun stopAudioHaptics() {
@@ -762,6 +1659,65 @@ sealed interface PendingDndAction {
     }
 }
 
+object DndReturnHandoffCodec {
+    private const val PREFIX_TOGGLE = "TOGGLE_QUIET"
+    private const val PREFIX_QUICK = "QUICK_QUIET|"
+    private const val PREFIX_PROFILE = "PROFILE|"
+
+    fun encode(action: PendingDndAction?): String? = when (action) {
+        null -> null
+        PendingDndAction.ToggleQuiet -> PREFIX_TOGGLE
+        is PendingDndAction.StartQuickQuiet -> "$PREFIX_QUICK${action.durationLabel}"
+        is PendingDndAction.ActivateProfile -> "$PREFIX_PROFILE${action.profile.id}|${action.profile.name}"
+    }
+
+    fun decode(encoded: String?): PendingDndAction? {
+        if (encoded.isNullOrBlank()) return null
+        return when {
+            encoded == PREFIX_TOGGLE -> PendingDndAction.ToggleQuiet
+            encoded.startsWith(PREFIX_QUICK) -> {
+                val dur = encoded.removePrefix(PREFIX_QUICK).takeIf { it.isNotBlank() } ?: return null
+                PendingDndAction.StartQuickQuiet(dur)
+            }
+            encoded.startsWith(PREFIX_PROFILE) -> {
+                val parts = encoded.removePrefix(PREFIX_PROFILE).split("|", limit = 2)
+                if (parts.size < 2 || parts[0].isBlank() || parts[1].isBlank()) return null
+                PendingDndAction.ActivateProfile(
+                    PreviewProfile(
+                        id = parts[0],
+                        name = parts[1],
+                        subtitle = "",
+                        isReadOnly = false,
+                        isBuiltIn = parts[0] == "quiet" || parts[0] == "normal",
+                    ),
+                )
+            }
+            else -> null
+        }
+    }
+
+    fun isWithinTtl(
+        sinceMillis: Long,
+        nowMillis: Long,
+        ttlMillis: Long = QuietieStateStore.PENDING_RETURN_TTL_MS,
+    ): Boolean = sinceMillis > 0L && nowMillis >= sinceMillis && (nowMillis - sinceMillis) <= ttlMillis
+
+    suspend fun pollUntilGranted(
+        maxAttempts: Int = 5,
+        retryDelayMs: Long = 300L,
+        check: suspend () -> Boolean,
+    ): Boolean {
+        val attempts = maxAttempts.coerceAtLeast(1)
+        for (attempt in 0 until attempts) {
+            if (check()) return true
+            if (attempt < attempts - 1 && retryDelayMs > 0L) {
+                delay(retryDelayMs)
+            }
+        }
+        return false
+    }
+}
+
 private fun ManagedAppEntity.toUiModel(): PreviewAppRule = PreviewAppRule(
     id = packageName,
     name = displayName,
@@ -797,6 +1753,10 @@ private fun ManagedContactEntity.toUiModel(): PreviewPersonRule = PreviewPersonR
     ringtoneName = ringtoneName,
     hapticLabel = hapticLabel,
     pausedByFreeCap = pausedByFreeCap,
+    phoneNumber = phoneNumber,
+    overrideSoundSettings = overrideSoundSettings,
+    priorityLevel = priorityLevel,
+    hasActiveIndicator = hasActiveIndicator,
 )
 
 private fun PreviewPersonRule.toEntity(sortOrder: Int): ManagedContactEntity = ManagedContactEntity(
@@ -810,6 +1770,10 @@ private fun PreviewPersonRule.toEntity(sortOrder: Int): ManagedContactEntity = M
     pausedByFreeCap = pausedByFreeCap,
     revision = 1,
     sortOrder = sortOrder,
+    phoneNumber = phoneNumber,
+    overrideSoundSettings = overrideSoundSettings,
+    priorityLevel = priorityLevel,
+    hasActiveIndicator = hasActiveIndicator,
 )
 
 private fun ProfileEntity.toUiModel(): PreviewProfile = PreviewProfile(

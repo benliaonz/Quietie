@@ -19,32 +19,50 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.poc.platform.PlaybackPreviewResult
 import com.example.ui.theme.LocalQuietieColors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * AU-01 / AU-02 / HP-01 (p.11) — Contextual Audio & Haptic Pickers
@@ -63,12 +81,79 @@ fun AudioHapticPickerSheet(
     onImportCustomAudio: (() -> Unit)? = null,
     onSelectDone: (String) -> Unit,
     onDismiss: () -> Unit,
+    hasProAccess: Boolean = true,
+    onRequirePro: () -> Unit = {},
+    onPreviewAsync: ((String, (PlaybackPreviewResult) -> Unit) -> Unit)? = null,
+    onStopPreview: () -> Unit = {},
+    language: QuietieLanguage = QuietieLanguage.EN,
 ) {
     val extra = LocalQuietieColors.current
+    val scope = rememberCoroutineScope()
+    val isZhCn = language == QuietieLanguage.ZH_CN
+    val isZhTw = language == QuietieLanguage.ZH_TW
+    fun tr(en: String, zhCn: String, zhTw: String): String = when {
+        isZhCn -> zhCn
+        isZhTw -> zhTw
+        else -> en
+    }
     var selected by remember { mutableStateOf(initialSelection) }
     var previewOnSelect by remember { mutableStateOf(true) }
+    var playingItem by remember { mutableStateOf<String?>(null) }
+    var previewWarningNote by remember { mutableStateOf<String?>(null) }
+    var resetJob by remember { mutableStateOf<Job?>(null) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background) {
+    fun stopCurrentPreview() {
+        resetJob?.cancel()
+        resetJob = null
+        playingItem = null
+        onStopPreview()
+    }
+
+    fun playItem(name: String) {
+        resetJob?.cancel()
+        playingItem = name
+        previewWarningNote = null
+        if (onPreviewAsync != null) {
+            onPreviewAsync(name) { res ->
+                if (!res.started) {
+                    playingItem = null
+                    previewWarningNote = res.note
+                } else {
+                    previewWarningNote = null
+                    resetJob?.cancel()
+                    resetJob = scope.launch {
+                        delay(res.durationMs.coerceIn(600L, 6500L))
+                        if (playingItem == name) {
+                            playingItem = null
+                        }
+                    }
+                }
+            }
+        } else {
+            onPreviewItem(name)
+            resetJob = scope.launch {
+                delay(1800L)
+                if (playingItem == name) {
+                    playingItem = null
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            resetJob?.cancel()
+            onStopPreview()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            stopCurrentPreview()
+            onDismiss()
+        },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -83,63 +168,185 @@ fun AudioHapticPickerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                 ) {
-                    Text("Preview on selection", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = tr("Preview on selection", "选中时自动试听", "選中時自動試聽"),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     Switch(checked = previewOnSelect, onCheckedChange = { previewOnSelect = it })
                 }
             }
+            if (previewWarningNote != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = extra.warningBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp)
+                        .testTag("audio_picker_volume_hint"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.VolumeOff,
+                            contentDescription = null,
+                            tint = extra.warningText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = previewWarningNote ?: "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extra.warningText,
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
-            val fullList = listOf("System Default" to "Use Android default") + extraImportedItems + items
+            val fullList = listOf("System Default" to tr("Use Android default", "使用系统默认", "使用系統預設")) + extraImportedItems + items
             fullList.forEach { (name, desc) ->
-                val isSelected = selected == name
+                val isProItem = desc.contains("Pro", ignoreCase = true)
+                val isLocked = isProItem && !hasProAccess
+                val isSelected = selected.equals(name, ignoreCase = true)
+                val isPlaying = playingItem == name
                 val dupes = duplicateLookup(name)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            selected = name
-                            if (previewOnSelect || !showPreviewToggle) {
-                                onPreviewItem(name)
+                            if (isLocked) {
+                                playItem(name)
+                                onRequirePro()
+                            } else {
+                                selected = name
+                                if (previewOnSelect || !showPreviewToggle) {
+                                    playItem(name)
+                                }
                             }
                         }
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 8.dp)
+                        .testTag("audio_picker_row_${name.lowercase().replace(" ", "_")}"),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.bodyLarge)
-                            Text(desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(
+                            onClick = {
+                                if (isPlaying) {
+                                    stopCurrentPreview()
+                                } else {
+                                    playItem(name)
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("audio_picker_play_${name.lowercase().replace(" ", "_")}"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isPlaying) extra.primaryButtonBg else extra.trackBg,
+                                    ),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (isPlaying) "Stop preview $name" else "Play preview $name",
+                                    tint = if (isPlaying) extra.primaryButtonText else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                        if (isSelected) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isPlaying) extra.primaryButtonBg else MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (isLocked) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = extra.pebbleRingBg,
+                                    ) {
+                                        Text(
+                                            text = "Pro",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = extra.pebbleRingText,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = if (isPlaying) {
+                                    tr("Playing preview...", "正在试听...", "正在試聽...")
+                                } else {
+                                    desc
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isPlaying) extra.primaryButtonBg else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (isSelected && !isLocked) {
                             Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = extra.primaryButtonBg)
+                        } else if (isLocked) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "Pro locked",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                     if (isSelected && dupes.isNotEmpty()) {
                         Text(
-                            text = "Also used by ${dupes.joinToString(", ")}.",
+                            text = tr(
+                                "Also used by ${dupes.joinToString(", ")}.",
+                                "同时用于：${dupes.joinToString("、")}",
+                                "同時用於：${dupes.joinToString("、")}",
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = extra.primaryButtonBg,
-                            modifier = Modifier.padding(top = 4.dp),
+                            modifier = Modifier.padding(start = 54.dp, top = 4.dp),
                         )
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             }
-            RuleSheetRow(
-                label = proImportLabel,
-                value = if (onImportCustomAudio != null) "Choose file ›" else "Pro ›",
-                onClick = { onImportCustomAudio?.invoke() },
-            )
+            if (onImportCustomAudio != null) {
+                RuleSheetRow(
+                    label = proImportLabel,
+                    value = if (hasProAccess) tr("Choose file ›", "选择音频 ›", "選擇音訊 ›") else "Pro ›",
+                    onClick = {
+                        if (!hasProAccess) {
+                            stopCurrentPreview()
+                            onRequirePro()
+                        } else {
+                            onImportCustomAudio.invoke()
+                        }
+                    },
+                )
+            }
             Spacer(modifier = Modifier.height(14.dp))
             QuietiePillButton(
-                text = "Done",
+                text = tr("Done", "完成", "完成"),
                 onClick = {
+                    stopCurrentPreview()
                     onSelectDone(selected)
                     onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth(),
+                testTag = "audio_picker_done_button",
             )
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -183,82 +390,6 @@ fun ScheduleOverlapSheet(
             )
             Spacer(modifier = Modifier.height(8.dp))
             QuietiePillButton(text = "Change times", style = QuietieButtonStyle.OUTLINED, onClick = onDismiss, modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-/**
- * Streamlined 1-step DND Access Sheet — asks only for the single required Android permission
- * and automatically completes Quiet activation as soon as the user returns from Android Settings.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun QuickDndAccessSheet(
-    actionSummary: String,
-    onOpenDndSettings: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val extra = LocalQuietieColors.current
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(extra.switchActiveFill),
-            ) {
-                QuietieLogoMark(size = 26.dp, tint = extra.primaryButtonBg)
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("One quick permission.", style = MaterialTheme.typography.headlineMedium)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Turn on Quietie in Android's Do Not Disturb settings once. $actionSummary starts automatically when you return.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            QuietieCard(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Outlined.CheckCircle,
-                        contentDescription = null,
-                        tint = extra.primaryButtonBg,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "100% on-device · Never alters your other Android rules.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            QuietiePillButton(
-                text = "Allow in Android Settings",
-                onClick = onOpenDndSettings,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "dnd_quick_allow_button",
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            QuietiePillButton(
-                text = "Not now",
-                style = QuietieButtonStyle.OUTLINED,
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "dnd_quick_dismiss_button",
-            )
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
@@ -460,8 +591,14 @@ fun QuietieProSheet(
     onUnlockPreview: () -> Unit,
     onOpenTrial: () -> Unit,
     onDismiss: () -> Unit,
+    isAuthorTestingAvailable: Boolean = false,
+    isAuthorUnlocked: Boolean = false,
+    onTriggerAuthorGate: () -> Unit = {},
 ) {
     val extra = LocalQuietieColors.current
+    var logoTapCount by remember { mutableIntStateOf(0) }
+    var purchaseNotice by remember { mutableStateOf<String?>(null) }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -472,7 +609,18 @@ fun QuietieProSheet(
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(76.dp).clip(CircleShape).background(extra.switchActiveFill),
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .background(extra.switchActiveFill)
+                    .clickable(enabled = isAuthorTestingAvailable) {
+                        logoTapCount += 1
+                        if (logoTapCount >= 7) {
+                            logoTapCount = 0
+                            onTriggerAuthorGate()
+                        }
+                    }
+                    .testTag("pro_sheet_logo"),
             ) {
                 QuietieLogoMark(size = 44.dp, tint = extra.primaryButtonBg)
             }
@@ -490,13 +638,38 @@ fun QuietieProSheet(
             Spacer(modifier = Modifier.height(14.dp))
             Text("$4.99", style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Medium))
             Text(strings.onePayment, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (purchaseNotice != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = purchaseNotice ?: "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extra.primaryButtonBg,
+                )
+            }
             Spacer(modifier = Modifier.height(14.dp))
-            QuietiePillButton(text = strings.unlockPro, onClick = onUnlockPreview, modifier = Modifier.fillMaxWidth(), testTag = "bi02_unlock_pro")
+            QuietiePillButton(
+                text = if (isAuthorUnlocked) "${strings.unlockPro} (Author)" else strings.unlockPro,
+                onClick = {
+                    if (isAuthorUnlocked) {
+                        onUnlockPreview()
+                    } else {
+                        purchaseNotice = "Google Play Billing unlocks Pro in store builds. Use Author Code in Settings to test Paid/Free."
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "bi02_unlock_pro",
+            )
             Spacer(modifier = Modifier.height(8.dp))
-            QuietiePillButton(text = "Start 14-day trial (BI-01)", style = QuietieButtonStyle.SECONDARY, onClick = onOpenTrial, modifier = Modifier.fillMaxWidth())
+            QuietiePillButton(text = "Start 14-day trial", style = QuietieButtonStyle.SECONDARY, onClick = onOpenTrial, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = onDismiss) { Text(strings.continueFree, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                TextButton(onClick = onDismiss) { Text(strings.restorePurchase, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(onClick = {
+                    if (isAuthorUnlocked) {
+                        onUnlockPreview()
+                    } else {
+                        purchaseNotice = "No Google Play purchase found on this test build."
+                    }
+                }) { Text(strings.restorePurchase, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -618,13 +791,224 @@ fun PrivacyHelpSheet(
                 text = if (isPrivacy) {
                     "Quietie is 100% local-first. Zero accounts, zero cloud sync, zero analytics uploads, and zero message text stored. Only Google Play Billing connects to the Play Store for optional Pro unlock."
                 } else {
-                    "Need help with Android DND, OEM battery settings, or widgets? Use Health Check (DG-01) to inspect live permission status, or Restore original settings (ST-03) before uninstalling."
+                    "Need help with Android DND, OEM battery settings, or widgets? Use Health Check to inspect live permission status, or Restore original settings before uninstalling."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(18.dp))
             QuietiePillButton(text = "Done", style = QuietieButtonStyle.SECONDARY, onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * Author Access PIN Gate (Debug Builds Only) — Salted SHA-256 verification without storing plaintext PIN.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AuthorPinGateSheet(
+    onVerifyPin: (String) -> Boolean,
+    onSuccess: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val extra = LocalQuietieColors.current
+    var pinInput by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun submit() {
+        if (onVerifyPin(pinInput)) {
+            errorMessage = null
+            onSuccess()
+        } else {
+            errorMessage = "Invalid unique code."
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = extra.primaryButtonBg,
+                    modifier = Modifier.size(22.dp),
+                )
+                Text("Author Testing Access", style = MaterialTheme.typography.headlineSmall)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Enter your unique author code to switch between Free (non-paid), 14-day Trial, and Pro (paid) states.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedTextField(
+                value = pinInput,
+                onValueChange = { next ->
+                    if (next.length <= 12 && next.all { it.isDigit() }) {
+                        pinInput = next
+                        errorMessage = null
+                    }
+                },
+                label = { Text("Unique code") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                isError = errorMessage != null,
+                supportingText = if (errorMessage != null) {
+                    { Text(errorMessage ?: "", color = MaterialTheme.colorScheme.error) }
+                } else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("author_pin_input"),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            QuietiePillButton(
+                text = "Unlock testing panel",
+                onClick = { submit() },
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "author_pin_submit",
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            QuietiePillButton(
+                text = "Cancel",
+                style = QuietieButtonStyle.OUTLINED,
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * Author Paid vs Non-Paid Testing Panel — allows instant switching across Free, Trial, Trial Expired, and Pro.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AuthorTestingPanelSheet(
+    currentMode: EntitlementPreviewMode,
+    activeAppsCount: Int,
+    activePeopleCount: Int,
+    onSelectFree: () -> Unit,
+    onSelectTrial: () -> Unit,
+    onSelectTrialExpired: () -> Unit,
+    onSelectPro: () -> Unit,
+    onLockAuthorMode: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val extra = LocalQuietieColors.current
+    val options = listOf(
+        Triple(
+            EntitlementPreviewMode.FREE,
+            "Free (Non-Paid)",
+            "3 active apps + 3 active people cap; extras Saved, paused; Pro themes, tones & schedules locked.",
+        ),
+        Triple(
+            EntitlementPreviewMode.TRIAL_ACTIVE,
+            "14-Day Trial",
+            "Full Pro access active for 14 days with countdown banner.",
+        ),
+        Triple(
+            EntitlementPreviewMode.TRIAL_EXPIRED,
+            "Trial Expired",
+            "Triggers Trial Expiry sheet to choose 3 apps + 3 people to keep active.",
+        ),
+        Triple(
+            EntitlementPreviewMode.PRO_OWNED,
+            "Pro (Paid Lifetime)",
+            "Unlimited apps & people, all themes, ringtones, local audio import & schedules unlocked.",
+        ),
+    )
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+        ) {
+            Text("Author Paid / Free Tester", style = MaterialTheme.typography.headlineSmall)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Active rules: $activeAppsCount apps · $activePeopleCount people. Debug-only testing panel.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            options.forEach { (mode, title, desc) ->
+                val selected = currentMode == mode
+                QuietieCard(
+                    cornerRadius = 16.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    onClick = {
+                        when (mode) {
+                            EntitlementPreviewMode.FREE -> onSelectFree()
+                            EntitlementPreviewMode.TRIAL_ACTIVE -> onSelectTrial()
+                            EntitlementPreviewMode.TRIAL_EXPIRED -> onSelectTrialExpired()
+                            EntitlementPreviewMode.PRO_OWNED -> onSelectPro()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("author_mode_${mode.name.lowercase()}"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = if (selected) extra.primaryButtonBg else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        QuietieCheckbox(checked = selected)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            QuietiePillButton(
+                text = "Lock Author Mode",
+                style = QuietieButtonStyle.OUTLINED,
+                onClick = {
+                    onLockAuthorMode()
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "author_lock_button",
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            QuietiePillButton(
+                text = "Done",
+                style = QuietieButtonStyle.SECONDARY,
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(modifier = Modifier.height(16.dp))
         }
     }

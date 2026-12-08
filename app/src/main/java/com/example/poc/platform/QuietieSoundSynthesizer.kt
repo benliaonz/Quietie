@@ -70,9 +70,61 @@ object QuietieSoundSynthesizer {
         SynthesizedAudioSpec("Mist", QuietieAudioFamily.MINIMAL, "Airy minimal bell cycle", true, false, 3.4, listOf(587.33, 659.25, 880.0, 659.25, 587.33), 0.50, 3.0, 0.14),
     )
 
+    val uiSwitchToNormalSpec = SynthesizedAudioSpec(
+        name = "UI Normal Chime",
+        family = QuietieAudioFamily.WARM,
+        description = "Warm ascending sunlit chime",
+        isRingtone = false,
+        isFreeTier = true,
+        durationSec = 0.65,
+        notesHz = listOf(523.25, 659.25, 783.99, 1046.50),
+        noteStepSec = 0.065,
+        decayRate = 5.6,
+        harmonicRatio = 0.18,
+    )
+
+    val uiSwitchToQuietSpec = SynthesizedAudioSpec(
+        name = "UI Quiet Chime",
+        family = QuietieAudioFamily.NATURE,
+        description = "Serene settling botanical chord",
+        isRingtone = false,
+        isFreeTier = true,
+        durationSec = 0.85,
+        notesHz = listOf(659.25, 523.25, 392.00),
+        noteStepSec = 0.09,
+        decayRate = 4.2,
+        harmonicRatio = 0.22,
+    )
+
+    val uiSoftTickSpec = SynthesizedAudioSpec(
+        name = "UI Ceramic Tick",
+        family = QuietieAudioFamily.MINIMAL,
+        description = "Subtle porcelain tap click",
+        isRingtone = false,
+        isFreeTier = true,
+        durationSec = 0.09,
+        notesHz = listOf(880.0),
+        noteStepSec = 0.0,
+        decayRate = 36.0,
+        harmonicRatio = 0.08,
+    )
+
     fun findSpec(name: String, isRingtone: Boolean): SynthesizedAudioSpec? {
         val pool = if (isRingtone) ringtones else notificationTones
-        return pool.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        pool.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
+        if (isRingtone) {
+            val alias = when (name.trim().lowercase()) {
+                "breeze loop", "dew" -> "Dawn"
+                "pearl chime" -> "Mist"
+                "amber horizon", "amber" -> "Horizon"
+                "bloom", "rain canopy" -> "Meadow"
+                else -> null
+            }
+            if (alias != null) {
+                return ringtones.firstOrNull { it.name.equals(alias, ignoreCase = true) }
+            }
+        }
+        return null
     }
 
     /**
@@ -127,5 +179,82 @@ object QuietieSoundSynthesizer {
             pcm[i] = scaled.toShort()
         }
         return pcm
+    }
+
+    /**
+     * Generates a complete 16-bit mono PCM WAV byte array optimized for real-world Android 15
+     * background notification alerts:
+     * - 180ms silent lead-in wakes idle phone speaker amplifiers / audio DSPs cleanly.
+     * - Clean 0.90 peak normalization (zero clipping) so chimes are clearly audible on a desk.
+     * - Short tones (< 0.8s, e.g., "Dew") repeat once after a 140ms breath so they are unmistakable.
+     */
+    fun synthesizeAlertWavBytes(spec: SynthesizedAudioSpec): ByteArray {
+        val basePcm = synthesizePcm16(spec)
+        // Scale up safely from preview peak (0.62) to crisp alert peak (~0.90) without clipping
+        val boost = 0.90 / MAX_PEAK_AMPLITUDE
+        val boosted = ShortArray(basePcm.size) { i ->
+            (basePcm[i] * boost).roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+        }
+
+        val leadInSamples = (0.180 * SAMPLE_RATE).roundToInt()
+        val gapSamples = (0.140 * SAMPLE_RATE).roundToInt()
+        val tailSamples = (0.080 * SAMPLE_RATE).roundToInt()
+        val repeatOnce = !spec.isRingtone && spec.durationSec < 0.80
+
+        val totalSamples = if (repeatOnce) {
+            leadInSamples + boosted.size + gapSamples + boosted.size + tailSamples
+        } else {
+            leadInSamples + boosted.size + tailSamples
+        }
+        val combined = ShortArray(totalSamples)
+        System.arraycopy(boosted, 0, combined, leadInSamples, boosted.size)
+        if (repeatOnce) {
+            System.arraycopy(boosted, 0, combined, leadInSamples + boosted.size + gapSamples, boosted.size)
+        }
+        return encodePcm16ToWav(combined, SAMPLE_RATE)
+    }
+
+    fun encodePcm16ToWav(pcm: ShortArray, sampleRate: Int): ByteArray {
+        val dataBytes = pcm.size * 2
+        val totalFileBytes = 44 + dataBytes
+        val out = ByteArray(totalFileBytes)
+        fun writeAscii(offset: Int, text: String) {
+            for (i in text.indices) out[offset + i] = text[i].code.toByte()
+        }
+        fun writeIntLE(offset: Int, value: Int) {
+            out[offset] = (value and 0xFF).toByte()
+            out[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+            out[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+            out[offset + 3] = ((value ushr 24) and 0xFF).toByte()
+        }
+        fun writeShortLE(offset: Int, value: Int) {
+            out[offset] = (value and 0xFF).toByte()
+            out[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+        }
+
+        writeAscii(0, "RIFF")
+        writeIntLE(4, 36 + dataBytes)
+        writeAscii(8, "WAVE")
+        writeAscii(12, "fmt ")
+        writeIntLE(16, 16) // PCM chunk size
+        writeShortLE(20, 1) // PCM format
+        writeShortLE(22, 1) // Mono
+        writeIntLE(24, sampleRate)
+        writeIntLE(28, sampleRate * 2) // Byte rate
+        writeShortLE(32, 2) // Block align
+        writeShortLE(34, 16) // Bits per sample
+        writeAscii(36, "data")
+        writeIntLE(40, dataBytes)
+
+        var pos = 44
+        for (sample in pcm) {
+            val s = sample.toInt()
+            out[pos] = (s and 0xFF).toByte()
+            out[pos + 1] = ((s ushr 8) and 0xFF).toByte()
+            pos += 2
+        }
+        return out
     }
 }

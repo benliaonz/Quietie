@@ -2,6 +2,7 @@ package com.example.stagea
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.example.poc.platform.QuietieSoundSynthesizer
 
 enum class PreviewEffectiveState {
     NORMAL,
@@ -72,8 +73,9 @@ sealed interface PreviewModal {
     data class RingtonePicker(val targetPersonId: String?, val current: String) : PreviewModal // AU-02
     data class HapticPicker(val targetAppId: String?, val current: String) : PreviewModal // HP-01
     data class ScheduleOverlap(val candidateName: String, val existingName: String, val window: String) : PreviewModal // SC-03
-    data object QuickDndAccess : PreviewModal // Streamlined 1-step DND grant
-    data object NotificationAccess : PreviewModal // PER-01
+    data object QuickDndAccess : PreviewModal // PVG DND Core Gate & Recovery
+    data object PermissionRevoked : PreviewModal // Post-onboarding DND revocation recovery
+    data object NotificationAccess : PreviewModal // PER-01 + Disconnected Recovery
     data object UsageAccess : PreviewModal // EX-01
     data object WidgetManualFallback : PreviewModal // EX-02
     data object TrialIntro : PreviewModal // BI-01
@@ -82,6 +84,8 @@ sealed interface PreviewModal {
     data object PrivacyInfo : PreviewModal // ST-01 -> Privacy
     data object HelpSupport : PreviewModal // ST-01 -> Help & support
     data object StageAReview : PreviewModal // Discreet Stage A review sheet
+    data object AuthorPinGate : PreviewModal // Hidden author PIN verification
+    data object AuthorTestingPanel : PreviewModal // Author Paid vs Free testing panel
 }
 
 @Immutable
@@ -107,6 +111,10 @@ data class PreviewPersonRule(
     val ringtoneName: String,
     val hapticLabel: String,
     val pausedByFreeCap: Boolean = false,
+    val phoneNumber: String = "+174 · +85 5399 6457",
+    val overrideSoundSettings: Boolean = false,
+    val priorityLevel: Float = 0.42f,
+    val hasActiveIndicator: Boolean = true,
 )
 
 @Immutable
@@ -139,8 +147,6 @@ data class PreviewActivityRecord(
 )
 
 object QuietiePreviewFixtures {
-    // Stage A preview sample fixtures aligned to Supplement V1.1 pp.5–21.
-    // Stage C production will replace synthetic monograms with real PackageManager icons & contact avatars.
     val initialApps = listOf(
         PreviewAppRule(
             id = "whatsapp",
@@ -179,18 +185,10 @@ object QuietiePreviewFixtures {
             soundName = "Pearl",
             hapticName = "Single Tap",
         ),
-        PreviewAppRule(
-            id = "instagram",
-            name = "Instagram",
-            monogram = "Ig",
-            tint = Color(0xFF9C6D8A),
-            behavior = AlertBehavior.SILENT,
-            soundName = "Echo",
-            hapticName = "Ripple",
-        ),
     )
 
     val suggestedAddApps = listOf(
+        PreviewAppRule("instagram", "Instagram", "Ig", Color(0xFF9C6D8A), AlertBehavior.SILENT, "Echo", "Ripple"),
         PreviewAppRule("telegram", "Telegram", "T", Color(0xFF4A89B8), AlertBehavior.RING, "Dew", "Single Tap"),
         PreviewAppRule("slack", "Slack", "S", Color(0xFF7D5A82), AlertBehavior.VIBRATE, "Pearl", "Double Tap"),
         PreviewAppRule("outlook", "Outlook", "O", Color(0xFF3E6F9E), AlertBehavior.SILENT, "Drop", "Single Tap"),
@@ -202,35 +200,60 @@ object QuietiePreviewFixtures {
             id = "emma",
             name = "Emma",
             initial = "E",
-            behavior = AlertBehavior.RING,
+            behavior = AlertBehavior.SILENT,
             isVip = true,
-            ringtoneName = "Sunrise",
+            ringtoneName = "Dew",
             hapticLabel = "Device support required",
+            phoneNumber = "+174 · +85 5399 6457",
+            overrideSoundSettings = true,
+            priorityLevel = 0.45f,
+            hasActiveIndicator = true,
         ),
         PreviewPersonRule(
-            id = "mum",
-            name = "Mum",
-            initial = "M",
-            behavior = AlertBehavior.RING,
-            isVip = true,
-            ringtoneName = "Amber",
-            hapticLabel = "Device support required",
-        ),
-        PreviewPersonRule(
-            id = "peter",
-            name = "Peter",
-            initial = "P",
+            id = "liam",
+            name = "Liam",
+            initial = "L",
             behavior = AlertBehavior.SILENT,
             isVip = false,
-            ringtoneName = "System Default",
+            ringtoneName = "Dew",
             hapticLabel = "Device support required",
+            phoneNumber = "+174 · +85 4821 9034",
+            overrideSoundSettings = false,
+            priorityLevel = 0.35f,
+            hasActiveIndicator = true,
+        ),
+        PreviewPersonRule(
+            id = "sophia",
+            name = "Sophia",
+            initial = "S",
+            behavior = AlertBehavior.DEFAULT,
+            isVip = false,
+            ringtoneName = "Vibrate",
+            hapticLabel = "Device support required",
+            phoneNumber = "+174 · +85 7710 2289",
+            overrideSoundSettings = false,
+            priorityLevel = 0.30f,
+            hasActiveIndicator = true,
+        ),
+        PreviewPersonRule(
+            id = "noah",
+            name = "Noah",
+            initial = "N",
+            behavior = AlertBehavior.DEFAULT,
+            isVip = false,
+            ringtoneName = "Default",
+            hapticLabel = "Device support required",
+            phoneNumber = "+174 · +85 6104 3318",
+            overrideSoundSettings = false,
+            priorityLevel = 0.20f,
+            hasActiveIndicator = false,
         ),
     )
 
     val suggestedContacts = listOf(
-        PreviewPersonRule("dad", "Dad", "D", AlertBehavior.RING, true, "Breeze Loop", "Device support required"),
-        PreviewPersonRule("alex", "Alex", "A", AlertBehavior.VIBRATE, false, "Pearl Chime", "Device support required"),
-        PreviewPersonRule("sarah", "Sarah", "S", AlertBehavior.SILENT, false, "System Default", "Device support required"),
+        PreviewPersonRule("dad", "Dad", "D", AlertBehavior.RING, true, "Breeze Loop", "Device support required", phoneNumber = "+174 · +85 3301 4412"),
+        PreviewPersonRule("alex", "Alex", "A", AlertBehavior.VIBRATE, false, "Pearl Chime", "Device support required", phoneNumber = "+174 · +85 9012 7781"),
+        PreviewPersonRule("sarah", "Sarah", "S", AlertBehavior.SILENT, false, "System Default", "Device support required", phoneNumber = "+174 · +85 2190 5543"),
     )
 
     // Strict Decision #1: Only Normal (read-only) and Quiet exist by default; zero pre-seeded Work/Sleep/Focus/Relax.
@@ -256,31 +279,15 @@ object QuietiePreviewFixtures {
         PreviewActivityRecord("a3", "21:12", "Notification listener status check", "Limited"),
     )
 
-    val notificationTones = listOf(
-        "Dew" to "Nature · Soft droplet · Free",
-        "Bamboo" to "Nature · Hollow wooden tap · Free",
-        "Rain" to "Nature · Gentle rain chime · Free",
-        "Pearl" to "Minimal · Warm muted bell · Free",
-        "Breeze" to "Nature · Airy harmonic · Pro",
-        "Echo" to "Minimal · Soft double decay · Pro",
-        "Glass" to "Minimal · Clear crystal ping · Pro",
-        "Drop" to "Minimal · Crisp single pulse · Pro",
-        "Amber" to "Warm · Low marimba tone · Pro",
-        "Glow" to "Warm · Rounded synth chord · Pro",
-        "Pulse" to "Distinctive · Clean dual beat · Pro",
-        "Signal" to "Distinctive · Calm alert chime · Pro",
-    )
+    val notificationTones: List<Pair<String, String>> = QuietieSoundSynthesizer.notificationTones.map { spec ->
+        val tier = if (spec.isFreeTier) "Free" else "Pro"
+        spec.name to "${spec.family.label} · ${spec.description} · $tier"
+    }
 
-    val ringtones = listOf(
-        "Sunrise" to "Warm · Gentle rising motif · Free",
-        "Breeze Loop" to "Nature · Flowing airy loop · Free",
-        "Pearl Chime" to "Minimal · Soft repeating bell · Free",
-        "Amber Horizon" to "Warm · Acoustic cadence · Pro",
-        "Bloom" to "Warm · Mellow harmonic loop · Pro",
-        "Beacon" to "Distinctive · Clear calm ring · Pro",
-        "Orbit" to "Distinctive · Rhythmic pulse · Pro",
-        "Rain Canopy" to "Nature · Layered rainfall tones · Pro",
-    )
+    val ringtones: List<Pair<String, String>> = QuietieSoundSynthesizer.ringtones.map { spec ->
+        val tier = if (spec.isFreeTier) "Free" else "Pro"
+        spec.name to "${spec.family.label} · ${spec.description} · $tier"
+    }
 
     val haptics = listOf(
         "Single Tap" to "1 short crisp pulse · Free",

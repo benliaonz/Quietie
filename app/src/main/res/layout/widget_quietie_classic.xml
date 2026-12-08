@@ -3,28 +3,37 @@
     android:id="@+id/widget_classic_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_widget_normal"
+    android:background="@drawable/bg_widget_obsidian_pill_quiet"
     android:clickable="true"
     android:contentDescription="@string/poc_widget_classic_desc"
     android:focusable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="14dp"
-    android:paddingEnd="14dp"
-    android:paddingTop="10dp"
-    android:paddingBottom="10dp">
+    android:paddingStart="7dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
 
-    <ImageView
-        android:id="@+id/widget_classic_icon"
-        android:layout_width="22dp"
-        android:layout_height="22dp"
-        android:contentDescription="@string/poc_state_normal"
-        android:src="@drawable/ic_widget_sun" />
+    <FrameLayout
+        android:id="@+id/widget_classic_medallion"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:background="@drawable/bg_widget_medallion_quiet">
+
+        <ImageView
+            android:id="@+id/widget_classic_icon"
+            android:layout_width="19dp"
+            android:layout_height="19dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/poc_state_quiet"
+            android:src="@drawable/ic_widget_moon_dark" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="6dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -34,20 +43,47 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="@string/poc_state_normal"
-            android:textColor="#1A1B19"
-            android:textSize="14sp"
+            android:text="@string/poc_state_quiet"
+            android:textColor="#F4F6F3"
+            android:textSize="14.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_classic_subtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="@string/poc_widget_tap_to_switch"
-            android:textColor="#575953"
-            android:textSize="11sp" />
+            android:text="Priority"
+            android:textColor="#9AA69C"
+            android:textSize="10.5sp" />
     </LinearLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_classic_switch_track"
+        android:layout_width="40dp"
+        android:layout_height="24dp"
+        android:background="@drawable/bg_widget_switch_track_on"
+        android:padding="3dp">
+
+        <ImageView
+            android:id="@+id/widget_classic_thumb_off"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="start|center_vertical"
+            android:contentDescription="@null"
+            android:src="@drawable/bg_widget_switch_thumb_off"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/widget_classic_thumb_on"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="end|center_vertical"
+            android:contentDescription="@null"
+            android:src="@drawable/bg_widget_switch_thumb_on"
+            android:visibility="visible" />
+    </FrameLayout>
 
 </LinearLayout>

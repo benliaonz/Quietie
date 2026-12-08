@@ -140,6 +140,10 @@ data class ManagedContactEntity(
     val pausedByFreeCap: Boolean,
     val revision: Int,
     val sortOrder: Int,
+    val phoneNumber: String = "+174 · +85 5399 6457",
+    val overrideSoundSettings: Boolean = false,
+    val priorityLevel: Float = 0.42f,
+    val hasActiveIndicator: Boolean = true,
 )
 
 /**
@@ -320,6 +324,9 @@ interface CustomAudioAssetDao {
     @Query("SELECT * FROM custom_audio_assets ORDER BY addedAtMillis DESC")
     fun observeAll(): Flow<List<CustomAudioAssetEntity>>
 
+    @Query("SELECT * FROM custom_audio_assets ORDER BY addedAtMillis DESC")
+    suspend fun getAllOnce(): List<CustomAudioAssetEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: CustomAudioAssetEntity)
 
@@ -348,7 +355,7 @@ interface WidgetConfigDao {
         CustomAudioAssetEntity::class,
         WidgetConfigEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class QuietiePocDatabase : RoomDatabase() {
@@ -457,6 +464,15 @@ abstract class QuietiePocDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `phoneNumber` TEXT NOT NULL DEFAULT '+174 · +85 5399 6457'")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `overrideSoundSettings` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `priorityLevel` REAL NOT NULL DEFAULT 0.42")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `hasActiveIndicator` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile
         private var instance: QuietiePocDatabase? = null
 
@@ -467,7 +483,7 @@ abstract class QuietiePocDatabase : RoomDatabase() {
                     QuietiePocDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

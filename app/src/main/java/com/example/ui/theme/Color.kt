@@ -18,6 +18,11 @@ val ZenTrackBg = Color(0xFFDCDBD5)             // Recessed segmented pill track
 val ZenThumbBg = Color(0xFFF7F7F4)             // Elevated porcelain segmented thumb
 
 val ZenSageAmbientGlow = Color(0xFF819E74)     // Radial sage ambient glow + top-left Q monogram
+val ZenSageHaloRing = Color(0xFFC5DAC0)        // Soft translucent sage ripple ring on Quiet activation
+val ZenSunAmbientGlow = Color(0xFFF3A73B)      // Warm golden-amber sunlit aura in Normal mode
+val ZenSunCoreLight = Color(0xFFFFCA62)        // Golden sun highlight
+val ZenSunCoreDeep = Color(0xFFE8891E)         // Warm golden-amber sun core
+val ZenStatusDotGreen = Color(0xFF3E9B56)      // Crisp avatar priority status dot
 val ZenBotanicalSage = Color(0xFF3B4F37)       // Deep botanical crescent moon & primary accent
 val ZenPrimaryDeep = Color(0xFF3B4F37)         // High-contrast CTA sage (WCAG AAA with white)
 val ZenPrimary = Color(0xFF819E74)             // Brand Q monogram sage

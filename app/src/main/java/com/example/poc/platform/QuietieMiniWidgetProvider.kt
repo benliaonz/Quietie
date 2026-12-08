@@ -19,9 +19,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Native 1x1 Home-Screen Widget (WG-01..03) synced to QuietieStateStore.
+ * Native 1x1 Home-Screen Widget (Obsidian Dial) synced to QuietieStateStore.
  *
- * - Always renders icon + concise text label (never color alone).
+ * - Recessed concentric obsidian bezel with subtle sage glow in Quiet mode.
  * - Routine tap toggles Quietie state in background without opening MainActivity.
  * - Opens Health Check ONLY if permissions are missing (`CHECK` state).
  */
@@ -36,7 +36,9 @@ class QuietieMiniWidgetProvider : AppWidgetProvider() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val coordinator = QuietiePocCoordinator(context)
-                val state = coordinator.stateStore.readSnapshot()
+                val prefs = coordinator.stateStore.readPreferences()
+                QuietieWidgetLocale.saveLanguageCode(context, prefs.languageCode)
+                val state = coordinator.resolveAuthoritativeSurfaceState()
                 appWidgetIds.forEach { widgetId ->
                     appWidgetManager.updateAppWidget(widgetId, buildRemoteViews(context, state))
                 }
@@ -78,12 +80,15 @@ class QuietieMiniWidgetProvider : AppWidgetProvider() {
             return runCatching { mgr.isRequestPinAppWidgetSupported }.getOrDefault(false)
         }
 
-        fun requestPinMiniWidget(context: Context): Boolean {
-            if (!isRequestPinSupported(context)) return false
-            val mgr = AppWidgetManager.getInstance(context) ?: return false
-            val provider = ComponentName(context, QuietieMiniWidgetProvider::class.java)
-            return runCatching { mgr.requestPinAppWidget(provider, null, null) }.getOrDefault(false)
-        }
+        fun requestPinMiniWidget(context: Context): Boolean =
+            QuietieWidgetLocale.requestPin(
+                context = context,
+                providerClass = QuietieMiniWidgetProvider::class.java,
+                previewViews = buildRemoteViews(
+                    context = context,
+                    state = QuietieLiveState(effectiveMode = EffectiveModeState.QUIET),
+                ),
+            )
 
         fun refreshAll(context: Context, state: QuietieLiveState) {
             val mgr = AppWidgetManager.getInstance(context) ?: return
@@ -96,32 +101,33 @@ class QuietieMiniWidgetProvider : AppWidgetProvider() {
 
         fun buildRemoteViews(context: Context, state: QuietieLiveState): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_quietie_mini)
+            val copy = QuietieWidgetLocale.copyFor(context)
+
             when (state.effectiveMode) {
                 EffectiveModeState.QUIET -> {
-                    views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_quiet)
+                    views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_mini_quiet)
+                    views.setInt(R.id.widget_dial_well, "setBackgroundResource", R.drawable.bg_widget_dial_ring_quiet)
                     views.setImageViewResource(R.id.widget_icon, R.drawable.ic_widget_moon)
-                    views.setTextViewText(R.id.widget_label, context.getString(R.string.poc_state_quiet))
-                    views.setTextColor(R.id.widget_label, Color.parseColor("#F5F4F0"))
-                    views.setContentDescription(R.id.widget_root, "Quietie Quiet. Tap to switch to Normal.")
+                    views.setTextViewText(R.id.widget_label, copy.quietShort)
+                    views.setTextColor(R.id.widget_label, Color.parseColor("#C2D8BE"))
+                    views.setContentDescription(R.id.widget_root, "Quietie ${copy.quietShort}. Tap to switch.")
                 }
                 EffectiveModeState.CHECK, EffectiveModeState.LIMITED -> {
-                    views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_check)
+                    views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_mini_check)
+                    views.setInt(R.id.widget_dial_well, "setBackgroundResource", R.drawable.bg_widget_dial_ring_check)
                     views.setImageViewResource(R.id.widget_icon, R.drawable.ic_widget_check)
-                    val textRes = if (state.effectiveMode == EffectiveModeState.LIMITED) {
-                        R.string.poc_state_limited
-                    } else {
-                        R.string.poc_state_check
-                    }
-                    views.setTextViewText(R.id.widget_label, context.getString(textRes))
-                    views.setTextColor(R.id.widget_label, Color.parseColor("#8C5A2B"))
-                    views.setContentDescription(R.id.widget_root, "Quietie needs check. Tap to review permissions.")
+                    val label = if (state.effectiveMode == EffectiveModeState.LIMITED) copy.limitedShort else copy.checkShort
+                    views.setTextViewText(R.id.widget_label, label)
+                    views.setTextColor(R.id.widget_label, Color.parseColor("#F0B96A"))
+                    views.setContentDescription(R.id.widget_root, "Quietie $label. Tap to review permissions.")
                 }
                 else -> {
-                    views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_normal)
+                    views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_mini_normal)
+                    views.setInt(R.id.widget_dial_well, "setBackgroundResource", R.drawable.bg_widget_dial_ring_normal)
                     views.setImageViewResource(R.id.widget_icon, R.drawable.ic_widget_sun)
-                    views.setTextViewText(R.id.widget_label, context.getString(R.string.poc_state_normal))
-                    views.setTextColor(R.id.widget_label, Color.parseColor("#1A1B19"))
-                    views.setContentDescription(R.id.widget_root, "Quietie Normal. Tap to switch to Quiet.")
+                    views.setTextViewText(R.id.widget_label, copy.normalShort)
+                    views.setTextColor(R.id.widget_label, Color.parseColor("#B6BCB7"))
+                    views.setContentDescription(R.id.widget_root, "Quietie ${copy.normalShort}. Tap to switch to Quiet.")
                 }
             }
 

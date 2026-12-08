@@ -1,8 +1,23 @@
 package com.example.stagea
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -13,6 +28,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,10 +58,10 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Vibration
@@ -56,8 +73,15 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.ContentScale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +112,8 @@ import com.example.R
 import com.example.ui.theme.LocalQuietieColors
 import com.example.ui.theme.PebblePillVariant
 import com.example.ui.theme.QuietieThemeMode
+import com.example.ui.theme.ZenSunCoreDeep
+import com.example.ui.theme.ZenSunCoreLight
 import com.example.ui.theme.ceramicPuck
 import com.example.ui.theme.frostedPorcelainCard
 import com.example.ui.theme.recessedDish
@@ -267,9 +293,9 @@ fun QuietiePillButton(
 }
 
 /**
- * Recessed Ceramic Dish (`202.dp`) + Floating Chamfered Warm Porcelain Hero Switch (`168.dp`),
- * radial sage ambient glow behind the dish, crisp dark botanical crescent (`#3B4F37`) / moonlit sage (`#95B59B`),
- * `Quiet`, `Keep what matters.`, and tactile pill `Quick Quiet >`.
+ * Recessed Ceramic Dish (`206.dp`) + Floating Chamfered Warm Porcelain Hero Switch (`168.dp`),
+ * animated radial golden-amber sunlit aura (Normal) ↔ luminous sage aura & ripple ring (Quiet),
+ * spring depression physics, and smooth Sun ↔ Botanical Crescent Moon morph matching the video.
  */
 @Composable
 fun QuietieCentralSwitch(
@@ -278,14 +304,80 @@ fun QuietieCentralSwitch(
     strings: QuietieStrings,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    needsDndAttention: Boolean = false,
 ) {
     val extra = LocalQuietieColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (isPressed) 0.935f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
         label = "puck_press_scale",
+    )
+
+    // Expanding luminous halo ripple whenever the user toggles mode (video 00:01–00:02 & 00:08–00:09)
+    val haloRipple = remember { Animatable(0f) }
+    var hasInitializedState by remember { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        if (hasInitializedState) {
+            haloRipple.snapTo(0.02f)
+            haloRipple.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+            )
+        } else {
+            hasInitializedState = true
+        }
+    }
+
+    val showAmberAttention = needsDndAttention
+    val infiniteTransition = rememberInfiniteTransition(label = "amber_ring_pulse")
+    val pulseFactor by infiniteTransition.animateFloat(
+        initialValue = 0.78f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "amber_pulse_alpha",
+    )
+    val attentionRingAlpha by animateFloatAsState(
+        targetValue = if (showAmberAttention) 1f else 0f,
+        animationSpec = tween(durationMillis = 420),
+        label = "attention_ring_alpha",
+    )
+
+    val ambientGlowColor by animateColorAsState(
+        targetValue = when {
+            showAmberAttention -> extra.attentionRingGlow
+            state == PreviewEffectiveState.NORMAL -> extra.ambientSunGlow
+            state == PreviewEffectiveState.QUIET || state == PreviewEffectiveState.ACTIVATING -> extra.ambientSageGlow
+            else -> extra.warningText
+        },
+        animationSpec = tween(durationMillis = 420),
+        label = "dish_glow_color",
+    )
+    val ambientGlowAlpha by animateFloatAsState(
+        targetValue = when {
+            showAmberAttention -> 0.40f
+            state == PreviewEffectiveState.NORMAL -> 0.36f
+            state == PreviewEffectiveState.QUIET || state == PreviewEffectiveState.ACTIVATING -> 0.28f
+            else -> 0.22f
+        },
+        animationSpec = tween(durationMillis = 420),
+        label = "dish_glow_alpha",
+    )
+    val haloRingColor by animateColorAsState(
+        targetValue = when {
+            showAmberAttention -> extra.attentionRingGlow
+            state == PreviewEffectiveState.NORMAL -> extra.ambientSunGlow
+            else -> extra.sageHaloRing
+        },
+        animationSpec = tween(durationMillis = 360),
+        label = "halo_ring_color",
     )
 
     val puckTint by animateColorAsState(
@@ -294,7 +386,7 @@ fun QuietieCentralSwitch(
             PreviewEffectiveState.LIMITED, PreviewEffectiveState.CHECK -> extra.warningBg
             else -> extra.puckLight
         },
-        animationSpec = tween(durationMillis = 240),
+        animationSpec = tween(durationMillis = 280),
         label = "puck_tint",
     )
 
@@ -306,44 +398,37 @@ fun QuietieCentralSwitch(
         PreviewEffectiveState.CHECK -> strings.stateCheck
     }
     val sub = when (state) {
-        PreviewEffectiveState.NORMAL -> strings.normalBaselineSub
+        PreviewEffectiveState.NORMAL -> strings.quietActiveSub
         PreviewEffectiveState.ACTIVATING -> strings.activatingSub
         PreviewEffectiveState.QUIET -> strings.quietActiveSub
         PreviewEffectiveState.LIMITED -> strings.limitedSub
         PreviewEffectiveState.CHECK -> strings.checkSub
-    }
-    val icon: ImageVector = when (state) {
-        PreviewEffectiveState.NORMAL -> Icons.Outlined.LightMode
-        PreviewEffectiveState.ACTIVATING -> Icons.Outlined.Sync
-        PreviewEffectiveState.QUIET -> Icons.Filled.DarkMode
-        PreviewEffectiveState.LIMITED -> Icons.Outlined.Info
-        PreviewEffectiveState.CHECK -> Icons.Outlined.ErrorOutline
-    }
-    val iconTint = when (state) {
-        PreviewEffectiveState.LIMITED, PreviewEffectiveState.CHECK -> extra.warningText
-        PreviewEffectiveState.QUIET -> extra.switchMoonTint
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
     ) {
-        // Outer recessed ceramic dish with subtle radial sage ambient glow
+        // Outer recessed ceramic dish (174.dp compact balance) with animated sun / sage / amber attention halo
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(204.dp)
+                .size(174.dp)
                 .recessedDish(
                     cornerRadius = null,
-                    showAmbientSageGlow = state == PreviewEffectiveState.QUIET || state == PreviewEffectiveState.ACTIVATING,
+                    ambientGlowColor = ambientGlowColor,
+                    ambientGlowAlpha = if (showAmberAttention) ambientGlowAlpha * pulseFactor else ambientGlowAlpha,
+                    haloRippleProgress = haloRipple.value,
+                    haloRingColor = haloRingColor,
+                    attentionRingColor = extra.attentionRingGlow,
+                    attentionRingAlpha = attentionRingAlpha * pulseFactor,
                 ),
         ) {
-            // Floating 168.dp chamfered warm porcelain hero puck
+            // Floating 142.dp chamfered warm porcelain hero puck
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(168.dp)
+                    .size(142.dp)
                     .scale(scale)
                     .ceramicPuck(
                         cornerRadius = null,
@@ -361,37 +446,205 @@ fun QuietieCentralSwitch(
                     }
                     .testTag("central_quiet_switch"),
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(if (state == PreviewEffectiveState.QUIET) 56.dp else 44.dp),
-                )
+                AnimatedContent(
+                    targetState = state,
+                    transitionSpec = {
+                        (fadeIn(tween(240)) + scaleIn(initialScale = 0.72f, animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f)))
+                            .togetherWith(fadeOut(tween(170)) + scaleOut(targetScale = 0.78f, animationSpec = tween(170)))
+                    },
+                    label = "hero_symbol_morph",
+                ) { target ->
+                    when (target) {
+                        PreviewEffectiveState.NORMAL -> RadiantGoldenSunIcon(modifier = Modifier.size(72.dp))
+                        PreviewEffectiveState.QUIET -> Icon(
+                            imageVector = Icons.Filled.DarkMode,
+                            contentDescription = null,
+                            tint = extra.switchMoonTint,
+                            modifier = Modifier.size(52.dp),
+                        )
+                        PreviewEffectiveState.ACTIVATING -> Icon(
+                            imageVector = Icons.Outlined.Sync,
+                            contentDescription = null,
+                            tint = extra.switchMoonTint,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        PreviewEffectiveState.LIMITED -> Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = extra.warningText,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        PreviewEffectiveState.CHECK -> Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = extra.warningText,
+                            modifier = Modifier.size(44.dp),
+                        )
+                    }
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.displaySmall.copy(
-                fontWeight = FontWeight.Medium,
-                fontSize = 32.sp,
-                letterSpacing = (-0.5).sp,
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        AnimatedContent(
+            targetState = label,
+            transitionSpec = {
+                fadeIn(tween(220)).togetherWith(fadeOut(tween(150)))
+            },
+            label = "hero_label_crossfade",
+        ) { currentLabel ->
+            Text(
+                text = currentLabel,
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 31.sp,
+                    letterSpacing = (-0.5).sp,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = sub,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 /**
- * Tactile Recessed Segmented Track (`My Apps` elevated porcelain thumb / `My People` / circular `+` puck)
- * replicating the attached Warm Porcelain Final Render.
+ * Radiant luminous golden 3D-style Sun drawn crisply on Compose Canvas,
+ * matching the warm sunlit Normal state in the reference video (00:02–00:03).
+ */
+@Composable
+private fun RadiantGoldenSunIcon(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val coreRadius = size.minDimension * 0.24f
+
+        // Soft warm sunlit bloom right behind the sun core
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    ZenSunCoreLight.copy(alpha = 0.55f),
+                    ZenSunCoreDeep.copy(alpha = 0.20f),
+                    Color.Transparent,
+                ),
+                center = Offset(cx, cy),
+                radius = size.minDimension * 0.52f,
+            ),
+            radius = size.minDimension * 0.52f,
+            center = Offset(cx, cy),
+        )
+
+        // 8 softly tapered golden sun rays
+        val rayInner = coreRadius * 1.38f
+        val rayOuter = coreRadius * 1.88f
+        val rayStroke = size.minDimension * 0.072f
+        for (i in 0 until 8) {
+            val angleRad = (i * 45.0) * PI / 180.0
+            val dx = cos(angleRad).toFloat()
+            val dy = sin(angleRad).toFloat()
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(ZenSunCoreLight, ZenSunCoreDeep),
+                    start = Offset(cx + dx * rayInner, cy + dy * rayInner),
+                    end = Offset(cx + dx * rayOuter, cy + dy * rayOuter),
+                ),
+                start = Offset(cx + dx * rayInner, cy + dy * rayInner),
+                end = Offset(cx + dx * rayOuter, cy + dy * rayOuter),
+                strokeWidth = rayStroke,
+                cap = StrokeCap.Round,
+            )
+        }
+
+        // Luminous warm golden sun sphere
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFFFE599), ZenSunCoreLight, ZenSunCoreDeep),
+                center = Offset(cx - coreRadius * 0.25f, cy - coreRadius * 0.25f),
+                radius = coreRadius * 1.35f,
+            ),
+            radius = coreRadius,
+            center = Offset(cx, cy),
+        )
+    }
+}
+
+/**
+ * Circular portrait avatar for My People rows & Contact Detail sheet,
+ * rendering bundled photorealistic portraits (Emma, Liam, Sophia, Noah) with a crisp
+ * green status indicator dot at bottom-right (matching video 00:03–00:06).
+ */
+@Composable
+fun ContactAvatar(
+    person: PreviewPersonRule,
+    size: Dp = 42.dp,
+    showStatusDot: Boolean = person.hasActiveIndicator,
+    modifier: Modifier = Modifier,
+) {
+    val extra = LocalQuietieColors.current
+    val avatarRes = remember(person.id, person.name) {
+        when (person.id.lowercase()) {
+            "emma" -> R.drawable.img_avatar_emma_1796589876551
+            "liam" -> R.drawable.img_avatar_liam_1796589878450
+            "sophia" -> R.drawable.img_avatar_sophia_1796589877621
+            "noah" -> R.drawable.img_avatar_noah_1796589878621
+            else -> when (person.name.lowercase()) {
+                "emma" -> R.drawable.img_avatar_emma_1796589876551
+                "liam" -> R.drawable.img_avatar_liam_1796589878450
+                "sophia" -> R.drawable.img_avatar_sophia_1796589877621
+                "noah" -> R.drawable.img_avatar_noah_1796589878621
+                else -> null
+            }
+        }
+    }
+
+    Box(modifier = modifier.size(size)) {
+        if (avatarRes != null) {
+            Image(
+                painter = painterResource(id = avatarRes),
+                contentDescription = person.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+            )
+        } else {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(extra.pebbleRingBg),
+            ) {
+                Text(
+                    text = person.initial,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                    color = extra.pebbleRingText,
+                )
+            }
+        }
+
+        if (showStatusDot) {
+            val dotSize = (size * 0.27f).coerceIn(10.dp, 18.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(dotSize)
+                    .clip(CircleShape)
+                    .background(extra.statusDotGreen)
+                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+            )
+        }
+    }
+}
+
+/**
+ * Tactile Recessed Segmented Track (`My Apps` / `My People` / circular `+` puck)
+ * with a smoothly sliding elevated warm porcelain thumb (video 00:02–00:03).
  */
 @Composable
 fun RecessedSegmentedBar(
@@ -402,6 +655,14 @@ fun RecessedSegmentedBar(
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val addInteraction = remember { MutableInteractionSource() }
+    val addPressed by addInteraction.collectIsPressedAsState()
+    val addScale by animateFloatAsState(
+        targetValue = if (addPressed) 0.91f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        label = "add_puck_scale",
+    )
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -410,62 +671,92 @@ fun RecessedSegmentedBar(
             .recessedDish(cornerRadius = 25.dp)
             .padding(4.dp),
     ) {
-        // My Apps thumb
-        Box(
-            contentAlignment = Alignment.Center,
+        // Sliding porcelain thumb inside the 2-tab area
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .let {
-                    if (segment == HomeSegment.APPS) it.ceramicPuck(cornerRadius = 21.dp) else it.clip(RoundedCornerShape(21.dp))
-                }
-                .clickable(role = Role.Tab) { onSelectSegment(HomeSegment.APPS) }
-                .semantics { selected = segment == HomeSegment.APPS }
-                .testTag("segment_my_apps"),
+                .fillMaxHeight(),
         ) {
-            Text(
-                text = appsLabel,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (segment == HomeSegment.APPS) FontWeight.Medium else FontWeight.Normal,
-                    fontSize = 15.sp,
+            val halfWidth = maxWidth / 2f
+            val thumbOffset by animateDpAsState(
+                targetValue = if (segment == HomeSegment.APPS) 0.dp else halfWidth,
+                animationSpec = spring(
+                    dampingRatio = 0.74f,
+                    stiffness = 440f,
                 ),
-                color = if (segment == HomeSegment.APPS) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                label = "segment_thumb_slide",
             )
-        }
 
-        // My People thumb
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .let {
-                    if (segment == HomeSegment.PEOPLE) it.ceramicPuck(cornerRadius = 21.dp) else it.clip(RoundedCornerShape(21.dp))
-                }
-                .clickable(role = Role.Tab) { onSelectSegment(HomeSegment.PEOPLE) }
-                .semantics { selected = segment == HomeSegment.PEOPLE }
-                .testTag("segment_my_people"),
-        ) {
-            Text(
-                text = peopleLabel,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (segment == HomeSegment.PEOPLE) FontWeight.Medium else FontWeight.Normal,
-                    fontSize = 15.sp,
-                ),
-                color = if (segment == HomeSegment.PEOPLE) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            // Gliding elevated porcelain thumb
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .width(halfWidth)
+                    .fillMaxHeight()
+                    .ceramicPuck(cornerRadius = 21.dp),
             )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(21.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) { onSelectSegment(HomeSegment.APPS) }
+                        .semantics { selected = segment == HomeSegment.APPS }
+                        .testTag("segment_my_apps"),
+                ) {
+                    Text(
+                        text = appsLabel,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (segment == HomeSegment.APPS) FontWeight.Medium else FontWeight.Normal,
+                            fontSize = 15.sp,
+                        ),
+                        color = if (segment == HomeSegment.APPS) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(21.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) { onSelectSegment(HomeSegment.PEOPLE) }
+                        .semantics { selected = segment == HomeSegment.PEOPLE }
+                        .testTag("segment_my_people"),
+                ) {
+                    Text(
+                        text = peopleLabel,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (segment == HomeSegment.PEOPLE) FontWeight.Medium else FontWeight.Normal,
+                            fontSize = 15.sp,
+                        ),
+                        color = if (segment == HomeSegment.PEOPLE) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.width(6.dp))
@@ -475,8 +766,13 @@ fun RecessedSegmentedBar(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(42.dp)
-                .ceramicPuck(cornerRadius = null)
-                .clickable(onClick = onAddClick)
+                .scale(addScale)
+                .ceramicPuck(cornerRadius = null, pressed = addPressed)
+                .clickable(
+                    interactionSource = addInteraction,
+                    indication = null,
+                    onClick = onAddClick,
+                )
                 .semantics {
                     contentDescription = if (segment == HomeSegment.APPS) "Add apps" else "Add people"
                 }
@@ -493,7 +789,7 @@ fun RecessedSegmentedBar(
 }
 
 /**
- * Tactile Soft-Pebble Rule Pill shown on every Home App/Person row:
+ * Tactile Soft-Pebble Rule Pill with crisp spring press response (`00:08`):
  * - RING: Muted sage pebble (`Ring · Dew`)
  * - VIBRATE: Elevated warm porcelain white pebble (`Vibrate`)
  * - SILENT: Muted warm stone pebble (`Silent`)
@@ -510,14 +806,26 @@ fun TactileRulePebble(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalQuietieColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 520f),
+        label = "pebble_press_scale",
+    )
 
     if (behavior == AlertBehavior.DEFAULT) {
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = modifier
+                .scale(pressScale)
                 .defaultMinSize(minWidth = 76.dp, minHeight = 40.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .clickable(onClick = onCycleBehavior)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onCycleBehavior,
+                )
                 .padding(horizontal = 10.dp, vertical = 6.dp)
                 .semantics { contentDescription = "$itemName, ${strings.behaviorDefault}" }
                 .testTag("pebble_${itemName.lowercase()}_default"),
@@ -561,23 +869,34 @@ fun TactileRulePebble(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .scale(pressScale)
             .defaultMinSize(minWidth = 96.dp, minHeight = 36.dp)
             .tactilePebblePill(variant = variant, muted = muted)
-            .clickable(onClick = onCycleBehavior)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onCycleBehavior,
+            )
             .padding(horizontal = 16.dp, vertical = 7.dp)
             .semantics { contentDescription = "$itemName, $label" }
             .testTag("pebble_${itemName.lowercase()}_${behavior.name.lowercase()}"),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.Normal,
-                fontSize = 14.sp,
-            ),
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        AnimatedContent(
+            targetState = label,
+            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+            label = "pebble_label_anim",
+        ) { currentText ->
+            Text(
+                text = currentText,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 14.sp,
+                ),
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -800,12 +1119,23 @@ fun QuietieFloatingBottomDock(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalQuietieColors.current
+    val bgColor = MaterialTheme.colorScheme.background
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        bgColor.copy(alpha = 0.86f),
+                        bgColor,
+                        bgColor,
+                    ),
+                ),
+            )
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
     ) {
         Row(
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -818,7 +1148,7 @@ fun QuietieFloatingBottomDock(
         ) {
             val items = listOf(
                 Triple(MainTab.HOME, strings.tabHome, Icons.Outlined.Home),
-                Triple(MainTab.PROFILES, strings.tabProfiles, Icons.Outlined.Layers),
+                Triple(MainTab.PROFILES, strings.tabProfiles, Icons.Outlined.PersonOutline),
                 Triple(MainTab.SCHEDULE, strings.tabSchedule, Icons.Outlined.CalendarToday),
                 Triple(MainTab.SETTINGS, strings.tabSettings, Icons.Outlined.Settings),
             )

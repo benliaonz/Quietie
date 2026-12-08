@@ -34,26 +34,46 @@ enum class PebblePillVariant {
 fun Modifier.recessedDish(
     cornerRadius: Dp? = null,
     showAmbientSageGlow: Boolean = false,
+    ambientGlowColor: Color? = null,
+    ambientGlowAlpha: Float = 0.24f,
+    haloRippleProgress: Float = 0f,
+    haloRingColor: Color? = null,
+    attentionRingColor: Color? = null,
+    attentionRingAlpha: Float = 0f,
 ): Modifier = composed {
     val extra = LocalQuietieColors.current
     val shape: Shape = cornerRadius?.let { RoundedCornerShape(it) } ?: CircleShape
 
     this
         .drawBehind {
-            if (showAmbientSageGlow) {
-                val glowRadius = size.minDimension * 0.92f
+            val resolvedGlow = ambientGlowColor ?: if (showAmbientSageGlow) extra.ambientSageGlow else Color.Transparent
+            if (resolvedGlow != Color.Transparent && ambientGlowAlpha > 0.005f) {
+                val glowRadius = size.minDimension * 0.96f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            extra.ambientSageGlow.copy(alpha = 0.20f),
-                            extra.ambientSageGlow.copy(alpha = 0.08f),
+                            resolvedGlow.copy(alpha = ambientGlowAlpha),
+                            resolvedGlow.copy(alpha = ambientGlowAlpha * 0.45f),
                             Color.Transparent,
                         ),
-                        center = Offset(center.x, center.y - size.height * 0.06f),
+                        center = Offset(center.x, center.y - size.height * 0.03f),
                         radius = glowRadius,
                     ),
                     radius = glowRadius,
-                    center = Offset(center.x, center.y - size.height * 0.06f),
+                    center = Offset(center.x, center.y - size.height * 0.03f),
+                )
+            }
+
+            // Soft expanding luminous halo ring on mode toggle (matches video 00:08–00:09)
+            if (cornerRadius == null && haloRippleProgress > 0.01f && haloRippleProgress < 0.99f) {
+                val rBase = size.minDimension / 2f
+                val ringColor = haloRingColor ?: extra.sageHaloRing
+                val expand = rBase * (0.98f + haloRippleProgress * 0.22f)
+                val ringAlpha = (1f - haloRippleProgress) * 0.55f
+                drawCircle(
+                    color = ringColor.copy(alpha = ringAlpha),
+                    radius = expand,
+                    style = Stroke(width = (10.dp.toPx() * (1f - haloRippleProgress * 0.55f)).coerceAtLeast(2f)),
                 )
             }
 
@@ -96,6 +116,19 @@ fun Modifier.recessedDish(
                     radius = r - 0.75.dp.toPx(),
                     style = Stroke(width = 1.5.dp.toPx()),
                 )
+                // Luminous warm amber attention ring inside the rim when DND permission is off
+                if (attentionRingColor != null && attentionRingAlpha > 0.01f) {
+                    drawCircle(
+                        color = attentionRingColor.copy(alpha = (attentionRingAlpha * 0.32f).coerceIn(0f, 1f)),
+                        radius = r - 7.dp.toPx(),
+                        style = Stroke(width = 7.dp.toPx()),
+                    )
+                    drawCircle(
+                        color = attentionRingColor.copy(alpha = (attentionRingAlpha * 0.92f).coerceIn(0f, 1f)),
+                        radius = r - 7.5.dp.toPx(),
+                        style = Stroke(width = 2.8.dp.toPx()),
+                    )
+                }
             } else {
                 // Rounded recessed pill track
                 val px = cornerRadius.toPx()

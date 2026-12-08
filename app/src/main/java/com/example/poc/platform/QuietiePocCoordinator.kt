@@ -1,11 +1,14 @@
 package com.example.poc.platform
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.content.pm.PackageManager
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.example.poc.data.OwnedSettingChangeEntity
 import com.example.poc.data.PocActivityLogEntity
 import com.example.poc.data.QuietieLiveState
@@ -19,12 +22,20 @@ import com.example.poc.domain.RestoreDecision
 import com.example.poc.domain.RestorePlanItem
 import com.example.poc.domain.RestoreSafetyEngine
 import com.example.poc.domain.ScheduleEvaluationEngine
+import com.example.poc.permission.FunctionalCheckResult
+import com.example.poc.permission.FunctionalVerificationEngine
+import com.example.poc.permission.ManagedPermission
+import com.example.poc.permission.PermissionGateReport
+import com.example.poc.permission.PermissionIntentRouter
+import com.example.poc.permission.PermissionVerificationGate
+import com.example.poc.permission.PermissionVerificationInputs
 import java.util.Calendar
 
 data class ToggleExecutionResult(
     val liveState: QuietieLiveState,
     val debounced: Boolean = false,
     val requiresHealthCheck: Boolean = false,
+    val userDisabledRule: Boolean = false,
 )
 
 data class RestoreExecutionSummary(
@@ -35,8 +46,9 @@ data class RestoreExecutionSummary(
 )
 
 /**
- * Central Stage B POC coordinator syncing Home UI, 1x1 Widget, Quick Settings Tile,
- * DND AutomaticZenRule, local Room snapshots/logs, and schedule/override reconciliation.
+ * Central Android 15+ coordinator syncing Home UI, 1x1 / 2x1 / 4x2 Widgets,
+ * Quick Settings Tile, owned AutomaticZenRule, Permission Verification Gate (PVG),
+ * local Room snapshots/logs, and schedule/override reconciliation.
  */
 class QuietiePocCoordinator(private val context: Context) {
 
@@ -46,7 +58,203 @@ class QuietiePocCoordinator(private val context: Context) {
     val dndAdapter = DndZenRuleAdapter(appContext)
     val audioHapticAdapter = AudioHapticPocAdapter(appContext)
     val appsContactsAdapter = InstalledAppsAndContactsAdapter(appContext)
+    val intentRouter = PermissionIntentRouter(appContext)
+    val verificationEngine = FunctionalVerificationEngine(appContext, dndAdapter)
     val capabilityProbe = PocCapabilityProbe(appContext, dndAdapter, audioHapticAdapter, appsContactsAdapter)
+
+    /**
+     * Evaluates the authoritative 12-state Permission Verification Gate report using live
+     * Android OS state (never relying solely on cached flags).
+     */
+    suspend fun evaluatePermissionGate(
+        requestingPermission: ManagedPermission? = null,
+        verifyingPermission: ManagedPermission? = null,
+        dndFunctionalFailed: Boolean = false,
+        listenerSelfTestVerified: Boolean = QuietieNotificationListenerService.lastSelfTestObservedAtMillis.value > 0L,
+        postNotificationsNeeded: Boolean = false,
+    ): PermissionGateReport {
+        val currentState = stateStore.readSnapshot()
+        val prefs = stateStore.readPreferences()
+
+        val dndGranted = dndAdapter.isPolicyAccessGranted()
+        val zenInspection = dndAdapter.inspectOwnedRuleState(currentState.ownedZenRuleId)
+        val listenerGranted = QuietieNotificationListenerService.isEnabledInSettings(appContext)
+        val listenerConnected = QuietieNotificationListenerService.isConnected.value
+        val callScreeningHeld = appsContactsAdapter.isCallScreeningRoleHeld()
+        val callScreeningRoute = intentRouter.resolveCallScreeningRoleRoute()
+        val dndRoute = intentRouter.resolveDndAccessRoute()
+        val listenerRoute = intentRouter.resolveNotificationListenerRoute()
+        val usageRoute = intentRouter.resolveUsageAccessRoute()
+        val usageGranted = appsContactsAdapter.isUsageAccessGranted()
+        val postGranted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED && runCatching {
+            NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+        }.getOrDefault(true)
+
+        // Persist "previously granted" markers so post-onboarding revocations are accurately detected
+        val shouldMarkDndPrev = dndGranted && !prefs.dndPreviouslyGranted
+        val shouldMarkListenerPrev = listenerGranted && !prefs.listenerPreviouslyGranted
+        val shouldClearRetry = dndGranted && prefs.dndRetryCount > 0
+        val shouldUpdateUserDisabled = zenInspection.userDisabledRule != prefs.dndUserDisabledRuleDetected
+        val shouldSyncRuleId = zenInspection.ownedRuleId != null && zenInspection.ownedRuleId != currentState.ownedZenRuleId
+
+        if (shouldMarkDndPrev || shouldMarkListenerPrev || shouldClearRetry || shouldUpdateUserDisabled) {
+            stateStore.updatePreferences { p ->
+                p.copy(
+                    dndPreviouslyGranted = p.dndPreviouslyGranted || dndGranted,
+                    listenerPreviouslyGranted = p.listenerPreviouslyGranted || listenerGranted,
+                    dndRetryCount = if (dndGranted) 0 else p.dndRetryCount,
+                    dndUserDisabledRuleDetected = zenInspection.userDisabledRule,
+                    // If permission was revoked, functional verification must run again upon re-grant
+                    dndFunctionalVerified = if (!dndGranted || zenInspection.userDisabledRule) false else p.dndFunctionalVerified,
+                )
+            }
+        }
+        if (shouldSyncRuleId) {
+            stateStore.updateState { it.copy(ownedZenRuleId = zenInspection.ownedRuleId) }
+        }
+
+        // Guarded rebind recovery if Notification Listener is granted but disconnected
+        if (listenerGranted && !listenerConnected) {
+            QuietieNotificationListenerService.requestRebindIfNeeded(appContext)
+        }
+
+        val contacts = runCatching { db.managedContactDao().getAllOnce().filter { !it.pausedByFreeCap } }
+            .getOrDefault(emptyList())
+        val callScreeningRequired = contacts.any {
+            it.behaviorName == "VIBRATE" || it.behaviorName == "SILENT"
+        }
+        val activeApps = runCatching { db.managedAppDao().getAllOnce().filter { !it.pausedByFreeCap } }
+            .getOrDefault(emptyList())
+        val listenerRequired = activeApps.any {
+            it.behaviorName == "VIBRATE" || it.behaviorName == "RING"
+        }
+
+        val updatedPrefs = stateStore.readPreferences()
+        val functionalVerified = updatedPrefs.dndFunctionalVerified || zenInspection.isLiveActive
+
+        return PermissionVerificationGate.evaluate(
+            PermissionVerificationInputs(
+                dndGranted = dndGranted,
+                dndPreviouslyGranted = updatedPrefs.dndPreviouslyGranted,
+                dndRuleExists = zenInspection.ruleExists,
+                dndRuleUserDisabled = zenInspection.userDisabledRule,
+                dndFunctionalVerified = functionalVerified,
+                dndFunctionalFailed = dndFunctionalFailed,
+                dndIntentAvailable = dndRoute.isAvailable,
+                externalDndActive = zenInspection.externalDndActive,
+                dndRetryCount = updatedPrefs.dndRetryCount,
+                requestingPermission = requestingPermission,
+                verifyingPermission = verifyingPermission,
+                listenerRequiredByFeatures = listenerRequired,
+                listenerGranted = listenerGranted,
+                listenerPreviouslyGranted = updatedPrefs.listenerPreviouslyGranted,
+                listenerConnected = listenerConnected,
+                listenerIntentAvailable = listenerRoute.isAvailable,
+                listenerSelfTestVerified = listenerSelfTestVerified,
+                callScreeningRequiredByFeatures = callScreeningRequired,
+                callScreeningRoleAvailable = callScreeningRoute.isAvailable,
+                callScreeningRoleHeld = callScreeningHeld,
+                postNotificationsGranted = postGranted,
+                postNotificationsNeeded = postNotificationsNeeded || listenerRequired,
+                usageAccessGranted = usageGranted,
+                usageAccessIntentAvailable = usageRoute.isAvailable,
+            ),
+        )
+    }
+
+    /**
+     * Runs Level C Safe DND Rule Check and persists verified readiness cleanly.
+     */
+    suspend fun verifyDndFunctionally(
+        keepQuietActive: Boolean = false,
+        allowRepairDisabledRule: Boolean = false,
+    ): FunctionalCheckResult {
+        val current = stateStore.readSnapshot()
+        val result = verificationEngine.runSafeDndRoundTripCheck(
+            existingOwnedRuleId = current.ownedZenRuleId,
+            keepQuietActiveAfterCheck = keepQuietActive,
+            allowRepairDisabledRule = allowRepairDisabledRule,
+        )
+        stateStore.updatePreferences { prefs ->
+            prefs.copy(
+                dndPreviouslyGranted = prefs.dndPreviouslyGranted || dndAdapter.isPolicyAccessGranted(),
+                dndFunctionalVerified = result.passed,
+                dndUserDisabledRuleDetected = result.userDisabledRule,
+                dndRetryCount = if (result.passed) 0 else prefs.dndRetryCount,
+            )
+        }
+        if (result.ownedRuleId != null || result.passed) {
+            stateStore.updateState { st ->
+                st.copy(
+                    ownedZenRuleId = result.ownedRuleId ?: st.ownedZenRuleId,
+                    effectiveMode = when {
+                        result.passed && keepQuietActive -> EffectiveModeState.QUIET
+                        result.passed && st.effectiveMode == EffectiveModeState.CHECK -> EffectiveModeState.NORMAL
+                        result.userDisabledRule -> EffectiveModeState.CHECK
+                        else -> st.effectiveMode
+                    },
+                    lastStatusNote = result.detail,
+                )
+            }
+        }
+        appendLog(
+            category = if (allowRepairDisabledRule) "PVG_REPAIR" else "PVG_VERIFY",
+            targetLabel = if (allowRepairDisabledRule) "DND Rule Repair" else "DND Functional Check",
+            statusBadge = if (result.passed) "Verified" else "Check",
+            summary = result.detail,
+        )
+        syncExternalSurfaces(stateStore.readSnapshot())
+        return result
+    }
+
+    /**
+     * Explicitly repairs a paused/stale Quietie-owned AutomaticZenRule in-app and verifies it live.
+     */
+    suspend fun repairAndVerifyDndRule(keepQuietActive: Boolean = false): FunctionalCheckResult =
+        verifyDndFunctionally(keepQuietActive = keepQuietActive, allowRepairDisabledRule = true)
+
+    /**
+     * Authoritative surface state reader used by Widgets, Quick Settings Tile, and Boot Receiver.
+     * Guarantees revoked or user-disabled DND NEVER renders stale `Quiet` on any home surface.
+     */
+    suspend fun resolveAuthoritativeSurfaceState(): QuietieLiveState {
+        val current = stateStore.readSnapshot()
+        val dndGranted = dndAdapter.isPolicyAccessGranted()
+        if (!dndGranted) {
+            if (current.effectiveMode == EffectiveModeState.QUIET ||
+                current.effectiveMode == EffectiveModeState.LIMITED
+            ) {
+                val revokedState = stateStore.updateState {
+                    it.copy(
+                        effectiveMode = EffectiveModeState.CHECK,
+                        manualOverrideExpiresAtMillis = null,
+                        manualOverrideDurationLabel = null,
+                        lastStatusNote = "Do Not Disturb access was turned off. Tap to review.",
+                    )
+                }
+                appendLog("REVOKED", "System DND", "Check", "Detected revoked DND access; prevented false Quiet status.")
+                syncExternalSurfaces(revokedState)
+                return revokedState
+            }
+            return current
+        }
+
+        val inspection = dndAdapter.inspectOwnedRuleState(current.ownedZenRuleId)
+        if (inspection.userDisabledRule && current.effectiveMode == EffectiveModeState.QUIET) {
+            val pausedState = stateStore.updateState {
+                it.copy(
+                    effectiveMode = EffectiveModeState.CHECK,
+                    lastStatusNote = "Quietie's rule was disabled in Android settings.",
+                )
+            }
+            syncExternalSurfaces(pausedState)
+            return pausedState
+        }
+        return current
+    }
 
     suspend fun toggleMode(
         source: String,
@@ -57,7 +265,7 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = current, debounced = true)
         }
 
-        // Turning Quiet OFF -> Normal
+        // Turning Quiet OFF -> Normal (deactivates ONLY Quietie's own AutomaticZenRule)
         if (current.effectiveMode == EffectiveModeState.QUIET) {
             val outcome = dndAdapter.disableOwnedRule(current.ownedZenRuleId)
             val updated = stateStore.updateState {
@@ -70,6 +278,8 @@ class QuietiePocCoordinator(private val context: Context) {
                     manualOverrideDurationLabel = null,
                     lastToggleEpochMillis = nowMillis,
                     lastStatusNote = outcome.statusNote,
+                    preQuietRingerModeLabel = null,
+                    preQuietRingVolumePercent = null,
                 )
             }
             cancelScheduledReconcile()
@@ -78,13 +288,13 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated)
         }
 
-        // Turning Quiet ON -> verify DND policy access first
+        // Turning Quiet ON -> verify DND policy access strictly (NO false Quiet preview)
         if (!dndAdapter.isPolicyAccessGranted()) {
             val updated = stateStore.updateState {
                 it.copy(
                     effectiveMode = EffectiveModeState.CHECK,
                     lastToggleEpochMillis = nowMillis,
-                    lastStatusNote = "DND access required before activating Quiet mode.",
+                    lastStatusNote = "Do Not Disturb access required before activating Quiet mode.",
                 )
             }
             appendLog("DND", source, "Check", "Activation paused: Do Not Disturb access not granted.", nowMillis)
@@ -92,11 +302,41 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true)
         }
 
-        val outcome = dndAdapter.enableQuietRule(existingOwnedRuleId = current.ownedZenRuleId)
+        val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+        val outcome = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
+        if (outcome.userDisabledRule) {
+            stateStore.updatePreferences { it.copy(dndUserDisabledRuleDetected = true, dndFunctionalVerified = false) }
+            val updated = stateStore.updateState {
+                it.copy(
+                    effectiveMode = EffectiveModeState.CHECK,
+                    ownedZenRuleId = outcome.ownedRuleId,
+                    lastToggleEpochMillis = nowMillis,
+                    lastStatusNote = outcome.statusNote,
+                )
+            }
+            appendLog("DND", source, "Restricted", outcome.statusNote, nowMillis)
+            syncExternalSurfaces(updated)
+            return ToggleExecutionResult(
+                liveState = updated,
+                requiresHealthCheck = true,
+                userDisabledRule = true,
+            )
+        }
+
         val nextMode = when {
             outcome.applied && outcome.verifiedActive -> EffectiveModeState.QUIET
             outcome.applied -> EffectiveModeState.LIMITED
             else -> EffectiveModeState.CHECK
+        }
+        if (nextMode == EffectiveModeState.QUIET) {
+            stateStore.updatePreferences {
+                it.copy(
+                    dndPreviouslyGranted = true,
+                    dndFunctionalVerified = true,
+                    dndUserDisabledRuleDetected = false,
+                    dndRetryCount = 0,
+                )
+            }
         }
         val updated = stateStore.updateState {
             it.copy(
@@ -106,26 +346,12 @@ class QuietiePocCoordinator(private val context: Context) {
                 ownedZenRuleId = outcome.ownedRuleId,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = outcome.statusNote,
+                preQuietRingerModeLabel = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietRinger else null,
+                preQuietRingVolumePercent = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietVol else null,
             )
         }
 
-        if (outcome.ownedRuleId != null) {
-            db.ownedSettingChangeDao().upsert(
-                OwnedSettingChangeEntity.fromDomain(
-                    OwnedSettingSnapshot(
-                        id = "zen_${outcome.ownedRuleId}",
-                        settingType = OwnedSettingType.ZEN_RULE,
-                        targetKey = outcome.ownedRuleId,
-                        displayLabel = "Quietie AutomaticZenRule",
-                        originalValue = null,
-                        lastQuietieWrittenValue = "ENABLED",
-                        active = true,
-                        updatedAtMillis = nowMillis,
-                    ),
-                ),
-            )
-        }
-
+        recordOwnedZenSnapshot(outcome.ownedRuleId, nowMillis)
         appendLog("MODE", source, nextMode.label, outcome.statusNote, nowMillis)
         syncExternalSurfaces(updated)
         return ToggleExecutionResult(
@@ -156,6 +382,8 @@ class QuietiePocCoordinator(private val context: Context) {
                     manualOverrideDurationLabel = null,
                     lastToggleEpochMillis = nowMillis,
                     lastStatusNote = outcome.statusNote,
+                    preQuietRingerModeLabel = null,
+                    preQuietRingVolumePercent = null,
                 )
             }
             cancelScheduledReconcile()
@@ -171,7 +399,7 @@ class QuietiePocCoordinator(private val context: Context) {
                     activeProfileId = profileId,
                     activeProfileName = profileName,
                     lastToggleEpochMillis = nowMillis,
-                    lastStatusNote = "DND access required before activating $profileName.",
+                    lastStatusNote = "Do Not Disturb access required before activating $profileName.",
                 )
             }
             appendLog("PROFILE", source, "Check", "Blocked: DND policy access missing.", nowMillis)
@@ -179,11 +407,31 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true)
         }
 
-        val outcome = dndAdapter.enableQuietRule(existingOwnedRuleId = current.ownedZenRuleId)
+        val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+        val outcome = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
+        if (outcome.userDisabledRule) {
+            stateStore.updatePreferences { it.copy(dndUserDisabledRuleDetected = true, dndFunctionalVerified = false) }
+            val updated = stateStore.updateState {
+                it.copy(
+                    effectiveMode = EffectiveModeState.CHECK,
+                    ownedZenRuleId = outcome.ownedRuleId,
+                    lastToggleEpochMillis = nowMillis,
+                    lastStatusNote = outcome.statusNote,
+                )
+            }
+            syncExternalSurfaces(updated)
+            return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true, userDisabledRule = true)
+        }
+
         val nextMode = when {
             outcome.applied && outcome.verifiedActive -> EffectiveModeState.QUIET
             outcome.applied -> EffectiveModeState.LIMITED
             else -> EffectiveModeState.CHECK
+        }
+        if (nextMode == EffectiveModeState.QUIET) {
+            stateStore.updatePreferences {
+                it.copy(dndPreviouslyGranted = true, dndFunctionalVerified = true, dndUserDisabledRuleDetected = false)
+            }
         }
         val updated = stateStore.updateState {
             it.copy(
@@ -193,44 +441,20 @@ class QuietiePocCoordinator(private val context: Context) {
                 ownedZenRuleId = outcome.ownedRuleId,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = "$profileName · ${outcome.statusNote}",
+                preQuietRingerModeLabel = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietRinger else null,
+                preQuietRingVolumePercent = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietVol else null,
             )
         }
-        if (outcome.ownedRuleId != null) {
-            db.ownedSettingChangeDao().upsert(
-                OwnedSettingChangeEntity.fromDomain(
-                    OwnedSettingSnapshot(
-                        id = "zen_${outcome.ownedRuleId}",
-                        settingType = OwnedSettingType.ZEN_RULE,
-                        targetKey = outcome.ownedRuleId,
-                        displayLabel = "Quietie AutomaticZenRule",
-                        originalValue = null,
-                        lastQuietieWrittenValue = "ENABLED",
-                        active = true,
-                        updatedAtMillis = nowMillis,
-                    ),
-                ),
-            )
-        }
+        recordOwnedZenSnapshot(outcome.ownedRuleId, nowMillis)
         appendLog("PROFILE", "$source ($profileName)", nextMode.label, outcome.statusNote, nowMillis)
         syncExternalSurfaces(updated)
         return ToggleExecutionResult(liveState = updated, requiresHealthCheck = nextMode == EffectiveModeState.CHECK)
     }
 
-    /**
-     * Approved Stage B degradation: legitimate deep link to an app's native Android
-     * notification channel settings instead of cancel/repost hacks.
-     */
     fun openAppNotificationSettingsIntent(packageName: String): Intent {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        } else {
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = android.net.Uri.parse("package:$packageName")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+        return Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 
@@ -245,7 +469,7 @@ class QuietiePocCoordinator(private val context: Context) {
                 it.copy(
                     effectiveMode = EffectiveModeState.CHECK,
                     lastToggleEpochMillis = nowMillis,
-                    lastStatusNote = "DND access required before starting Quick Quiet.",
+                    lastStatusNote = "Do Not Disturb access required before starting Quick Quiet.",
                 )
             }
             appendLog("QUICK_QUIET", durationLabel, "Check", "DND access not granted.", nowMillis)
@@ -253,9 +477,33 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true)
         }
 
-        val outcome = dndAdapter.enableQuietRule(existingOwnedRuleId = current.ownedZenRuleId)
+        val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+        val outcome = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
+        if (outcome.userDisabledRule) {
+            stateStore.updatePreferences { it.copy(dndUserDisabledRuleDetected = true, dndFunctionalVerified = false) }
+            val updated = stateStore.updateState {
+                it.copy(
+                    effectiveMode = EffectiveModeState.CHECK,
+                    ownedZenRuleId = outcome.ownedRuleId,
+                    lastToggleEpochMillis = nowMillis,
+                    lastStatusNote = outcome.statusNote,
+                )
+            }
+            syncExternalSurfaces(updated)
+            return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true, userDisabledRule = true)
+        }
+
         val expiresAt = durationMillis?.let { nowMillis + it }
-        val nextMode = if (outcome.applied && outcome.verifiedActive) EffectiveModeState.QUIET else EffectiveModeState.LIMITED
+        val nextMode = when {
+            outcome.applied && outcome.verifiedActive -> EffectiveModeState.QUIET
+            outcome.applied -> EffectiveModeState.LIMITED
+            else -> EffectiveModeState.CHECK
+        }
+        if (nextMode == EffectiveModeState.QUIET) {
+            stateStore.updatePreferences {
+                it.copy(dndPreviouslyGranted = true, dndFunctionalVerified = true, dndUserDisabledRuleDetected = false)
+            }
+        }
         val updated = stateStore.updateState {
             it.copy(
                 effectiveMode = nextMode,
@@ -266,22 +514,26 @@ class QuietiePocCoordinator(private val context: Context) {
                 manualOverrideDurationLabel = durationLabel,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = "Quick Quiet ($durationLabel) · ${outcome.statusNote}",
+                preQuietRingerModeLabel = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietRinger else null,
+                preQuietRingVolumePercent = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietVol else null,
             )
         }
-        if (expiresAt != null) {
+        if (expiresAt != null && nextMode == EffectiveModeState.QUIET) {
             scheduleInexactReconcile(expiresAt)
         } else {
             cancelScheduledReconcile()
         }
+        recordOwnedZenSnapshot(outcome.ownedRuleId, nowMillis)
         appendLog("QUICK_QUIET", durationLabel, nextMode.label, updated.lastStatusNote, nowMillis)
         syncExternalSurfaces(updated)
-        return ToggleExecutionResult(liveState = updated)
+        return ToggleExecutionResult(liveState = updated, requiresHealthCheck = nextMode == EffectiveModeState.CHECK)
     }
 
     suspend fun reconcileSchedulesAndOverride(
         nowMillis: Long = System.currentTimeMillis(),
     ): QuietieLiveState {
-        val current = stateStore.readSnapshot()
+        // First reconcile revoked/disabled permissions so stale Quiet never persists across reboots
+        val current = resolveAuthoritativeSurfaceState()
         val schedules = db.scheduleDao().getAllOnce().map { it.toDomain() }
         val manualSpec = if (current.effectiveMode == EffectiveModeState.QUIET) {
             ManualOverrideSpec(
@@ -315,23 +567,31 @@ class QuietiePocCoordinator(private val context: Context) {
 
         val updated = if (decision.state == EffectiveModeState.QUIET && current.effectiveMode != EffectiveModeState.QUIET) {
             if (dndAdapter.isPolicyAccessGranted()) {
-                val out = dndAdapter.enableQuietRule(current.ownedZenRuleId)
+                val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+                val out = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
                 stateStore.updateState {
                     it.copy(
-                        effectiveMode = if (out.verifiedActive) EffectiveModeState.QUIET else EffectiveModeState.LIMITED,
+                        effectiveMode = when {
+                            out.userDisabledRule -> EffectiveModeState.CHECK
+                            out.applied && out.verifiedActive -> EffectiveModeState.QUIET
+                            out.applied -> EffectiveModeState.LIMITED
+                            else -> EffectiveModeState.CHECK
+                        },
                         activeProfileId = decision.activeProfileId,
                         activeProfileName = "Quiet",
                         ownedZenRuleId = out.ownedRuleId,
                         manualOverrideExpiresAtMillis = if (decision.manualOverrideExpired) null else it.manualOverrideExpiresAtMillis,
                         manualOverrideDurationLabel = if (decision.manualOverrideExpired) null else it.manualOverrideDurationLabel,
                         lastStatusNote = "Reconciled (${decision.source}): ${out.statusNote}",
+                        preQuietRingerModeLabel = if (out.applied) preQuietRinger else null,
+                        preQuietRingVolumePercent = if (out.applied) preQuietVol else null,
                     )
                 }
             } else {
                 stateStore.updateState {
                     it.copy(
                         effectiveMode = EffectiveModeState.CHECK,
-                        lastStatusNote = "Scheduled Quiet blocked: DND access missing.",
+                        lastStatusNote = "Scheduled Quiet paused: Do Not Disturb access missing.",
                     )
                 }
             }
@@ -350,6 +610,7 @@ class QuietiePocCoordinator(private val context: Context) {
                     } else {
                         "Schedule ended; returned to Normal."
                     },
+                    preQuietRingerModeLabel = null,
                 )
             }
         } else {
@@ -359,6 +620,123 @@ class QuietiePocCoordinator(private val context: Context) {
         appendLog("RECONCILE", decision.source, updated.effectiveMode.label, updated.lastStatusNote, nowMillis)
         syncExternalSurfaces(updated)
         return updated
+    }
+
+    /**
+     * Synchronizes Quietie's UI, widgets, and Quick Settings Tile with live Android 15+ DND status
+     * without falsely claiming Quiet when DND access is missing or Quietie's own rule was disabled.
+     */
+    suspend fun syncWithSystemDndState(nowMillis: Long = System.currentTimeMillis()): QuietieLiveState {
+        val current = resolveAuthoritativeSurfaceState()
+        val dndGranted = dndAdapter.isPolicyAccessGranted()
+        if (!dndGranted) {
+            return current
+        }
+
+        val inspection = dndAdapter.inspectOwnedRuleState(current.ownedZenRuleId)
+        val systemDndActive = dndAdapter.isSystemDndActive()
+        val filterLabel = dndAdapter.currentInterruptionFilterLabel()
+
+        // Case 1: Quietie's own rule was turned ON (e.g., via Android Modes) -> sync to QUIET
+        if (inspection.isLiveActive && current.effectiveMode != EffectiveModeState.QUIET) {
+            val targetProfileId = if (current.activeProfileId == "normal") "quiet" else current.activeProfileId
+            val targetProfileName = if (current.activeProfileName == "Normal") "Quiet" else current.activeProfileName
+            val updated = stateStore.updateState {
+                it.copy(
+                    effectiveMode = EffectiveModeState.QUIET,
+                    activeProfileId = targetProfileId,
+                    activeProfileName = targetProfileName,
+                    ownedZenRuleId = inspection.ownedRuleId,
+                    lastStatusNote = "Synced with Quietie Android rule ($filterLabel).",
+                )
+            }
+            appendLog("DND_SYNC", "Quietie Rule", "Quiet", "Quietie Android rule active ($filterLabel).", nowMillis)
+            syncExternalSurfaces(updated)
+            return updated
+        }
+
+        // Case 2: System DND turned OFF externally while Quietie thought Quiet was active
+        if (!systemDndActive && current.effectiveMode == EffectiveModeState.QUIET) {
+            dndAdapter.disableOwnedRule(current.ownedZenRuleId)
+            val updated = stateStore.updateState {
+                it.copy(
+                    effectiveMode = EffectiveModeState.NORMAL,
+                    activeProfileId = "normal",
+                    activeProfileName = "Normal",
+                    manualOverrideExpiresAtMillis = null,
+                    manualOverrideDurationLabel = null,
+                    lastStatusNote = "Synced · Android Do Not Disturb turned off.",
+                    preQuietRingerModeLabel = null,
+                )
+            }
+            cancelScheduledReconcile()
+            appendLog("DND_SYNC", "System DND", "Normal", "Detected Android DND turned off externally.", nowMillis)
+            syncExternalSurfaces(updated)
+            return updated
+        }
+
+        return current
+    }
+
+    private fun capturePreQuietAudioSnapshot(current: QuietieLiveState): Pair<String, Int> {
+        if (current.effectiveMode == EffectiveModeState.QUIET && !current.preQuietRingerModeLabel.isNullOrBlank()) {
+            val savedVol = current.preQuietRingVolumePercent
+            if (savedVol != null) {
+                return current.preQuietRingerModeLabel to savedVol
+            }
+        }
+        val hw = audioHapticAdapter.probeHardware()
+        val label = if (current.effectiveMode == EffectiveModeState.QUIET && !current.preQuietRingerModeLabel.isNullOrBlank()) {
+            current.preQuietRingerModeLabel
+        } else {
+            hw.ringerModeLabel
+        }
+        val vol = maxOf(hw.ringVolumePercent, hw.notificationVolumePercent)
+        return label to vol
+    }
+
+    suspend fun refreshActiveDndPolicyIfQuiet() {
+        val current = stateStore.readSnapshot()
+        if (current.effectiveMode == EffectiveModeState.QUIET && dndAdapter.isPolicyAccessGranted()) {
+            enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
+        }
+    }
+
+    private suspend fun enableQuietRuleWithCurrentPolicy(existingOwnedRuleId: String?): DndApplyOutcome {
+        val quietProfile = runCatching { db.profileDao().getAllOnce().firstOrNull { it.id == "quiet" } }.getOrNull()
+        val contacts = runCatching { db.managedContactDao().getAllOnce().filter { !it.pausedByFreeCap } }.getOrDefault(emptyList())
+        val allowAllCallers = quietProfile?.otherCallersPolicy == "SYSTEM_DEFAULT"
+        val listenerEnabled = QuietieNotificationListenerService.isEnabledInSettings(appContext)
+        // Android Telecom skips third-party CallScreeningService for saved contacts, so setting
+        // allowAllCallers=true when CallScreeningRole is held caused saved contacts set to
+        // Silent/Vibrate to ring with full system ringtone. Keep DND strict (PEOPLE_TYPE_NONE)
+        // whenever Notification Listener is enabled so Quietie enforces per-contact
+        // Ring/Vibrate/Silent cleanly without system ringtone leakage.
+        val allowStarred = !listenerEnabled && contacts.any { it.behaviorName == "RING" }
+        return dndAdapter.enableQuietRule(
+            existingOwnedRuleId = existingOwnedRuleId,
+            allowStarredCallers = allowStarred,
+            allowAllCallers = allowAllCallers,
+            respectUserDisabledRule = true,
+        )
+    }
+
+    private suspend fun recordOwnedZenSnapshot(ruleId: String?, nowMillis: Long) {
+        if (ruleId == null) return
+        db.ownedSettingChangeDao().upsert(
+            OwnedSettingChangeEntity.fromDomain(
+                OwnedSettingSnapshot(
+                    id = "zen_$ruleId",
+                    settingType = OwnedSettingType.ZEN_RULE,
+                    targetKey = ruleId,
+                    displayLabel = "Quietie AutomaticZenRule",
+                    originalValue = null,
+                    lastQuietieWrittenValue = "ENABLED",
+                    active = true,
+                    updatedAtMillis = nowMillis,
+                ),
+            ),
+        )
     }
 
     suspend fun buildRestorePlan(): List<RestorePlanItem> {
@@ -407,13 +785,15 @@ class QuietiePocCoordinator(private val context: Context) {
             }
         }
 
-        // Also remove tracked rule from DataStore if not yet recorded in Room
         if (!current.ownedZenRuleId.isNullOrBlank() && plan.none { it.snapshot.targetKey == current.ownedZenRuleId }) {
             val out = dndAdapter.removeOwnedRule(current.ownedZenRuleId)
             if (out.applied) removedZen++
         }
 
         cancelScheduledReconcile()
+        stateStore.updatePreferences {
+            it.copy(dndFunctionalVerified = false, dndUserDisabledRuleDetected = false)
+        }
         val updated = stateStore.updateState {
             it.copy(
                 effectiveMode = EffectiveModeState.NORMAL,
@@ -424,6 +804,7 @@ class QuietiePocCoordinator(private val context: Context) {
                 manualOverrideDurationLabel = null,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = "Restored to Normal (Zen removed: $removedZen, contacts reverted: $revertedContacts, external preserved: $skippedExternal).",
+                preQuietRingerModeLabel = null,
             )
         }
         appendLog("RESTORE", "Restore Settings", "Normal", updated.lastStatusNote, nowMillis)
@@ -473,19 +854,11 @@ class QuietiePocCoordinator(private val context: Context) {
         QuietieQuickSettingsTileService.requestSync(appContext)
     }
 
-    /**
-     * Uses inexact setAndAllowWhileIdle / set to avoid requiring SCHEDULE_EXACT_ALARM Play policy declaration.
-     * Potential Doze drift is honestly documented in Stage B POC_MATRIX.md.
-     */
     private fun scheduleInexactReconcile(triggerAtMillis: Long) {
         val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
         val pi = reconcilePendingIntent()
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
-            } else {
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
-            }
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         }
     }
 

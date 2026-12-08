@@ -37,6 +37,13 @@ import com.example.poc.domain.CapabilityStatus
 import com.example.poc.domain.HapticPatternSpec
 import com.example.poc.domain.PocCapabilityItem
 import com.example.poc.domain.RestorePlanItem
+import com.example.poc.permission.DeviceCompatibilityAdvisor
+import com.example.poc.permission.DeviceOemFamily
+import com.example.poc.permission.FeatureReadiness
+import com.example.poc.permission.FunctionalCheckResult
+import com.example.poc.permission.ManagedPermission
+import com.example.poc.permission.PermissionGateReport
+import com.example.poc.permission.PermissionState
 import com.example.poc.platform.DeviceEnvironmentSnapshot
 import com.example.ui.theme.LocalQuietieColors
 
@@ -62,10 +69,35 @@ fun HealthCheckView(
     onPlaySoundTest: () -> String = { "Sound test played" },
     onPlayHapticTest: (HapticPatternSpec) -> String = { "Haptic played" },
     onStopAudioHaptics: () -> Unit = {},
+    permissionGateReport: PermissionGateReport? = null,
+    oemFamily: DeviceOemFamily = DeviceOemFamily.GENERIC_ANDROID_15,
+    functionalCheckResult: FunctionalCheckResult? = null,
+    onRunSafeDndCheck: () -> Unit = {},
+    onRepairDndRule: () -> Unit = onRunSafeDndCheck,
+    supportsDirectRuleSettings: Boolean = false,
+    onOpenQuietieZenRuleSettings: () -> Unit = onOpenDndSettings,
+    onReconnectListener: () -> Unit = {},
+    onRunListenerSelfTest: () -> Unit = {},
+    onRequestCallScreeningRole: () -> Unit = {},
+    onOpenUsageAccess: () -> Unit = {},
 ) {
     val extra = LocalQuietieColors.current
+    val dndRecord = permissionGateReport?.record(ManagedPermission.DND_CORE)
+    val listenerRecord = permissionGateReport?.record(ManagedPermission.NOTIFICATION_LISTENER)
+    val callRecord = permissionGateReport?.record(ManagedPermission.CALL_SCREENING)
+    val usageRecord = permissionGateReport?.record(ManagedPermission.USAGE_ACCESS)
+
+    val dndReady = dndRecord?.state == PermissionState.READY || (dndRecord == null && envSnapshot?.dndGranted == true)
     val dndGranted = envSnapshot?.dndGranted == true
-    val listenerGranted = envSnapshot?.listenerEnabledInSettings == true
+    val listenerDisconnected = permissionGateReport?.listenerGrantedButDisconnected == true
+    val oemSpec = remember(oemFamily, listenerDisconnected) {
+        DeviceCompatibilityAdvisor.guidanceFor(
+            permission = ManagedPermission.DND_CORE,
+            oemFamily = oemFamily,
+            showBackgroundTip = listenerDisconnected,
+        )
+    }
+
     var showInlineTest by remember { mutableStateOf(false) }
     var showAdvancedDetails by remember { mutableStateOf(false) }
     var soundTested by remember { mutableStateOf(false) }
@@ -76,12 +108,13 @@ fun HealthCheckView(
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("pvg_diagnostics_screen"),
     ) {
-        item { SubViewHeader(title = "Health Check", onBack = onBack) }
+        item { SubViewHeader(title = strings.permissionsDiagnostics, onBack = onBack) }
 
-        // Single serene readiness card — replaces intimidating multi-button wall
+        // Layered Core Readiness Summary Card (V1.2 Section 12 & 13 #20)
         item {
+            val readiness = permissionGateReport?.coreReadiness ?: if (dndReady) FeatureReadiness.READY else FeatureReadiness.SETUP_REQUIRED
             QuietieCard(
                 cornerRadius = 20.dp,
                 contentPadding = PaddingValues(18.dp),
@@ -94,70 +127,164 @@ fun HealthCheckView(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = if (dndGranted) "Ready for quiet" else "1 permission needed",
+                            text = when (readiness) {
+                                FeatureReadiness.READY -> strings.diagCoreVerified
+                                FeatureReadiness.SYSTEM_RESTRICTION -> strings.diagRulePaused
+                                FeatureReadiness.CHECK_REQUIRED -> strings.diagCheckNeeded
+                                FeatureReadiness.LIMITED_FUNCTIONALITY -> strings.diagLimited
+                                FeatureReadiness.SETUP_REQUIRED -> strings.diagCoreSetupNeeded
+                            },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                            modifier = Modifier.weight(1f),
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (dndGranted) extra.pebbleRingBg else extra.warningBg,
+                            color = if (readiness == FeatureReadiness.READY) extra.pebbleRingBg else extra.attentionBannerBg,
                         ) {
                             Text(
-                                text = if (dndGranted) "All set" else "Action needed",
+                                text = readiness.badgeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = if (dndGranted) extra.pebbleRingText else extra.warningText,
+                                color = if (readiness == FeatureReadiness.READY) extra.pebbleRingText else extra.attentionBannerTitle,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
                     Text(
-                        text = if (dndGranted) {
-                            "Do Not Disturb access is enabled. Quietie can switch Quiet mode on and off automatically."
+                        text = dndRecord?.summary ?: if (dndGranted) {
+                            "Do Not Disturb access is enabled. Run a safe check to confirm Quietie's rule."
                         } else {
-                            "Quietie only needs Do Not Disturb access to silence distractions. All other permissions are optional."
+                            "Quietie needs Do Not Disturb access before Quiet mode can silence distractions."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (!dndGranted) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        QuietiePillButton(
-                            text = "Allow Do Not Disturb",
-                            onClick = onOpenDndSettings,
+                    dndRecord?.let { LayeredVerificationPills(layers = it.layers) }
+
+                    if (functionalCheckResult != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (functionalCheckResult.passed) extra.pebbleRingBg else extra.warningBg,
                             modifier = Modifier.fillMaxWidth(),
-                            testTag = "dg01_open_dnd_settings",
-                        )
+                        ) {
+                            Text(
+                                text = functionalCheckResult.detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (functionalCheckResult.passed) extra.pebbleRingText else extra.warningText,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (dndRecord?.state == PermissionState.RESTRICTED) {
+                            QuietiePillButton(
+                                text = strings.reEnableQuietRuleButton,
+                                onClick = onRepairDndRule,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "dg01_repair_dnd_rule",
+                            )
+                            if (supportsDirectRuleSettings) {
+                                QuietiePillButton(
+                                    text = strings.openRuleSettingsButton,
+                                    style = QuietieButtonStyle.SECONDARY,
+                                    onClick = onOpenQuietieZenRuleSettings,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "dg01_review_rule_settings",
+                                )
+                            }
+                        } else if (!dndGranted) {
+                            QuietiePillButton(
+                                text = strings.allowDndButton,
+                                onClick = onOpenDndSettings,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "dg01_open_dnd_settings",
+                            )
+                        } else {
+                            QuietiePillButton(
+                                text = strings.runSafeDndCheckButton,
+                                style = if (dndReady) QuietieButtonStyle.SECONDARY else QuietieButtonStyle.PRIMARY,
+                                onClick = onRunSafeDndCheck,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "dg01_run_safe_dnd_check",
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Minimal 2-item Access group (1 required, 1 optional)
+        // Layered Permissions List (Tier 1 Core, Tier 2 Feature-Dependent, Tier 3 Optional)
         item {
             Text(
-                text = "Access",
+                text = strings.permissionsByTier,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(8.dp))
             QuietieCard(
                 cornerRadius = 18.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column {
                     DiagRow(
-                        label = "Do Not Disturb · Required",
-                        trailing = if (dndGranted) "Allowed ✓" else "Allow ›",
-                        onClick = onOpenDndSettings,
+                        label = "Do Not Disturb · Tier 1 Core",
+                        trailing = "${dndRecord?.state?.displayLabel ?: if (dndGranted) "Ready" else "Not granted"} ›",
+                        onClick = if (dndRecord?.state == PermissionState.RESTRICTED) onRepairDndRule else onOpenDndSettings,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DiagRow(
-                        label = "Notification recognition · Optional",
-                        trailing = if (listenerGranted) "Allowed ✓" else "Optional ›",
+                        label = "Notification access · Tier 2 Optional",
+                        trailing = "${if (listenerDisconnected) "Disconnected" else listenerRecord?.state?.displayLabel ?: "Optional"} ›",
                         onClick = onOpenNotificationRationale,
+                    )
+                    if (listenerDisconnected) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        ) {
+                            QuietiePillButton(
+                                text = "Reconnect listener",
+                                style = QuietieButtonStyle.SECONDARY,
+                                onClick = onReconnectListener,
+                                modifier = Modifier.weight(1f),
+                                testTag = "dg01_reconnect_listener",
+                            )
+                        }
+                    } else if (listenerRecord?.state == PermissionState.READY) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        ) {
+                            QuietiePillButton(
+                                text = "Test listener event",
+                                style = QuietieButtonStyle.OUTLINED,
+                                onClick = onRunListenerSelfTest,
+                                modifier = Modifier.weight(1f),
+                                testTag = "dg01_test_listener_event",
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    DiagRow(
+                        label = "Caller control · Tier 2 (Call Screening)",
+                        trailing = "${callRecord?.state?.displayLabel ?: "Optional"} ›",
+                        onClick = onRequestCallScreeningRole,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    DiagRow(
+                        label = "Usage access · Tier 3 Optional",
+                        trailing = "${usageRecord?.state?.displayLabel ?: "Optional"} ›",
+                        onClick = onOpenUsageAccess,
                     )
                 }
             }
+        }
+
+        // Device & OEM-specific guide card (OPPO ColorOS priority, Pixel, Samsung, Xiaomi, Generic)
+        item {
+            OemGuidanceCard(spec = oemSpec, initiallyExpanded = false)
         }
 
         // Compact everyday tools

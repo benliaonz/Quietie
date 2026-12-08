@@ -2,14 +2,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Normal / install-time permissions strictly required for Quietie Stage B POC -->
+    <!-- Tier 1 Mandatory Core & install-time permissions -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Optional runtime permissions (requested on-demand only; primary pickers need zero permissions) -->
+    <!-- Tier 2 Feature-Dependent (requested strictly on demand for Level C listener self-test) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+    <!-- Tier 3 Optional (only if user opts into Usage Access for enhanced app suggestions) -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Play-compliant visible launcher app discovery without QUERY_ALL_PACKAGES -->
     <queries>
@@ -48,6 +52,17 @@
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Per-contact Vibrate / Silent / Ring call screening (ROLE_CALL_SCREENING; zero READ_CALL_LOG) -->
+        <service
+            android:name=".poc.platform.QuietieCallScreeningService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
             </intent-filter>
         </service>
 

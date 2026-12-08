@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft sage halo -->
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#309EC4A0" />
+        </shape>
+    </item>
+    <!-- Sculpted metallic-matte bezel ring -->
+    <item
+        android:bottom="2dp"
+        android:left="2dp"
+        android:right="2dp"
+        android:top="2dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="315"
+                android:centerColor="#2A352C"
+                android:endColor="#1A221C"
+                android:startColor="#556B57"
+                android:type="linear" />
+            <stroke
+                android:width="1dp"
+                android:color="#66B6D4B0" />
+        </shape>
+    </item>
+    <!-- Recessed inner obsidian dial well -->
+    <item
+        android:bottom="5.5dp"
+        android:left="5.5dp"
+        android:right="5.5dp"
+        android:top="5.5dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="135"
+                android:endColor="#1E2B22"
+                android:startColor="#131A15"
+                android:type="linear" />
+            <stroke
+                android:width="0.75dp"
+                android:color="#339CC09D" />
+        </shape>
+    </item>
+</layer-list>

@@ -20,21 +20,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PhoneInTalk
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,18 +46,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.poc.permission.DeviceCompatibilityAdvisor
+import com.example.poc.permission.DeviceOemFamily
+import com.example.poc.permission.FunctionalCheckResult
+import com.example.poc.permission.ManagedPermission
+import com.example.poc.permission.OnboardingStage
+import com.example.poc.permission.PermissionGateReport
+import com.example.poc.permission.PermissionState
 import com.example.ui.theme.LocalQuietieColors
 
 /**
- * Full Supplement V1.1 Onboarding Flow (pp.2–4):
- * 0: ON-01 (1/4 Welcome)
- * 1: ON-02 (2/4 Choose your apps)
- * 2: ON-03 (3/4 Choose your people)
- * 3: ON-04A (4/4 Make it yours — Rule review)
- * 4: ON-04B (4/4 Make it work — Permissions + PER-01)
- * 5: ON-04C (Ready for quiet? — Guided Test)
- * 6: ON-05 (One tap. That is all. — 1×1 Widget + EX-02 fallback)
- * 7: ON-06 (Normal / You are ready. + Optional BI-01 Trial)
+ * 6-Stage V1.2 First-Time Onboarding Flow (Section 11):
+ * Stage 1: Welcome
+ * Stage 2: Enable Core DND (PVG-gated, auto-verifying on return, OEM-guided recovery, pauseable)
+ * Stage 3: My Apps (real launcher apps + optional skippable Usage Access)
+ * Stage 4: My People (zero-permission phone contact picker + contextual 1-tap Call Screening role)
+ * Stage 5: Verify & Finish (layered Level A/B/C DND check + real audio/vibration preview + honest call test)
+ * Stage 6: Add Your Quiet Button (1×1 widget pin + Quick Settings Tile hint + Normal finish)
  */
 @Composable
 fun OnboardingPreviewView(
@@ -70,69 +77,127 @@ fun OnboardingPreviewView(
     dndGranted: Boolean = false,
     notificationAccessGranted: Boolean = false,
     onOpenDndSettings: () -> Unit = {},
+    currentStage: OnboardingStage = OnboardingStage.WELCOME,
+    onChangeStage: (OnboardingStage) -> Unit = {},
+    onPauseToLimitedHome: () -> Unit = onFinishToHomeNormal,
+    permissionGateReport: PermissionGateReport? = null,
+    oemFamily: DeviceOemFamily = DeviceOemFamily.GENERIC_ANDROID_15,
+    functionalCheckResult: FunctionalCheckResult? = null,
+    configuredApps: List<PreviewAppRule> = QuietiePreviewFixtures.initialApps,
+    discoveredApps: List<PreviewAppRule> = emptyList(),
+    configuredPeople: List<PreviewPersonRule> = QuietiePreviewFixtures.initialPeople,
+    onQuickAddApp: (PreviewAppRule) -> Unit = {},
+    onLaunchContactPicker: () -> Unit = onOpenAddPeople,
+    onRequestCallScreeningRole: () -> Unit = {},
+    onOpenUsageAccess: () -> Unit = {},
+    onOpenQuietieRuleSettings: () -> Unit = onOpenDndSettings,
+    onRunSafeDndCheck: () -> Unit = {},
+    onPlaySoundTest: () -> String = { "Played locally" },
+    onPlayVibrationTest: () -> String = { "Played locally" },
+    onPinMiniWidget: () -> Unit = onOpenWidgetManualFallback,
+    isFirstLaunchFlow: Boolean = false,
 ) {
     val extra = LocalQuietieColors.current
-    var step by remember { mutableIntStateOf(0) }
-    var selectedApps by remember { mutableStateOf(setOf("WhatsApp", "Gmail", "Calendar")) }
-    var selectedPeople by remember { mutableStateOf(setOf("Emma", "Mum")) }
+    var localStage by remember { mutableStateOf(currentStage) }
+    val activeStage = if (isFirstLaunchFlow) currentStage else localStage
+
+    fun goTo(next: OnboardingStage) {
+        if (!isFirstLaunchFlow) localStage = next
+        onChangeStage(next)
+    }
+
+    val dndRecord = permissionGateReport?.record(ManagedPermission.DND_CORE)
+    val callRecord = permissionGateReport?.record(ManagedPermission.CALL_SCREENING)
+    val usageRecord = permissionGateReport?.record(ManagedPermission.USAGE_ACCESS)
+
+    val isDndReady = dndRecord?.state == PermissionState.READY || (dndRecord == null && dndGranted)
+    val isDndVerifying = dndRecord?.state == PermissionState.VERIFYING
+    val isDndRestricted = dndRecord?.state == PermissionState.RESTRICTED
+    val isDndRecovery = dndRecord?.state == PermissionState.DENIED ||
+        dndRecord?.state == PermissionState.REVOKED ||
+        dndRecord?.state == PermissionState.UNAVAILABLE
+    val isDndFunctionalIssue = dndRecord?.state == PermissionState.FUNCTIONAL_FAILURE ||
+        dndRecord?.state == PermissionState.FUNCTION_CHECK_REQUIRED
+
     var soundTested by remember { mutableStateOf(false) }
     var vibrationTested by remember { mutableStateOf(false) }
+    var testFeedback by remember { mutableStateOf<String?>(null) }
 
-    val progressQuarter = when (step) {
-        0 -> 1
-        1 -> 2
-        2 -> 3
-        else -> 4
+    // Auto-advance from Stage 2 as soon as DND is freshly verified (zero redundant "I granted" tap)
+    var sawNonReadyInStage2 by remember { mutableStateOf(false) }
+    LaunchedEffect(activeStage, isDndReady) {
+        if (activeStage == OnboardingStage.ENABLE_CORE_DND) {
+            if (!isDndReady) {
+                sawNonReadyInStage2 = true
+            } else if (sawNonReadyInStage2) {
+                goTo(OnboardingStage.MY_APPS)
+            }
+        }
     }
-    val stepIds = listOf("ON-01", "ON-02", "ON-03", "ON-04A", "ON-04B", "ON-04C", "ON-05", "ON-06")
+
+    val stageNumber = activeStage.stageNumber.coerceIn(1, 6)
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("onboarding_v12_root"),
     ) {
         item {
             SubViewHeader(
-                title = "${strings.onboardingPreview} · ${stepIds[step]}",
-                onBack = { if (step > 0) step -= 1 else onBack() },
+                title = if (isFirstLaunchFlow) "Set up Quietie" else "${strings.onboardingPreview} · $stageNumber / 6",
+                onBack = {
+                    if (activeStage == OnboardingStage.WELCOME) {
+                        if (isFirstLaunchFlow) onPauseToLimitedHome() else onBack()
+                    } else {
+                        goTo(activeStage.previousStage())
+                    }
+                },
+                trailing = {
+                    if (activeStage != OnboardingStage.ADD_QUIET_BUTTON) {
+                        TextButton(
+                            onClick = onPauseToLimitedHome,
+                            modifier = Modifier.testTag("onboarding_pause_button"),
+                        ) {
+                            Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                },
             )
         }
 
-        // 1/4 .. 4/4 progress indicator (p.2–3)
-        if (step <= 4) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "$progressQuarter / 4",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        // 6-stage calm progress bar
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Step $stageNumber of 6",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = activeStage.title,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    (1..6).forEach { stepIdx ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (stepIdx <= stageNumber) extra.primaryButtonBg
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                ),
                         )
-                        Text(
-                            text = stepIds[step],
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        (1..4).forEach { q ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (q <= progressQuarter) extra.primaryButtonBg
-                                        else MaterialTheme.colorScheme.outline,
-                                    ),
-                            )
-                        }
                     }
                 }
             }
@@ -141,14 +206,14 @@ fun OnboardingPreviewView(
         item {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             ) {
-                when (step) {
-                    // ON-01 (p.2 & Approved Concept Image 3)
-                    0 -> {
-                        Spacer(modifier = Modifier.height(18.dp))
-                        QuietieLogoMark(size = 112.dp, tint = extra.brandSage)
-                        Spacer(modifier = Modifier.height(26.dp))
+                when (activeStage) {
+                    // STAGE 1: WELCOME
+                    OnboardingStage.WELCOME -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        QuietieLogoMark(size = 104.dp, tint = extra.brandSage)
+                        Spacer(modifier = Modifier.height(22.dp))
                         Text(
                             text = "Quiet on your terms.",
                             style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
@@ -156,145 +221,472 @@ fun OnboardingPreviewView(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Stay connected to what matters.",
+                            text = "Silence distractions while keeping the apps and people that matter.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.height(22.dp))
-                        Text(
-                            text = "Private by design.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(22.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
+                        QuietieCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Calm, private by design",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                )
+                                Text(
+                                    text = "• Only 1 core permission (Do Not Disturb) is needed to start.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "• Everything runs 100% on-device. No accounts, no cloud sync.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "• Quietie always starts in Normal until you tap Quiet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
                         QuietiePillButton(
                             text = "Get started",
-                            onClick = { step = 1 },
+                            onClick = {
+                                if (isDndReady) {
+                                    goTo(OnboardingStage.MY_APPS)
+                                } else {
+                                    goTo(OnboardingStage.ENABLE_CORE_DND)
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             testTag = "on01_get_started",
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        TextButton(onClick = onFinishToHomeNormal) {
-                            Text("Set up later", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(
+                            onClick = onPauseToLimitedHome,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Explore app first", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
-                        // ON-02 (p.2)
-                        1 -> {
+                    // STAGE 2: ENABLE CORE DND (PVG-GATED)
+                    OnboardingStage.ENABLE_CORE_DND -> {
+                        val oemSpec = remember(oemFamily) {
+                            DeviceCompatibilityAdvisor.guidanceFor(ManagedPermission.DND_CORE, oemFamily)
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            when {
+                                isDndVerifying -> {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = extra.primaryButtonBg,
+                                            strokeWidth = 3.dp,
+                                            modifier = Modifier.size(44.dp),
+                                        )
+                                        Text(
+                                            text = "Verifying Do Not Disturb readiness",
+                                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                        Text(
+                                            text = "Confirming Android permission and Quietie's own rule...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                isDndReady -> {
+                                    QuietieCard(
+                                        cornerRadius = 20.dp,
+                                        contentPadding = PaddingValues(18.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.CheckCircle,
+                                                    contentDescription = "Verified",
+                                                    tint = extra.primaryButtonBg,
+                                                    modifier = Modifier.size(26.dp),
+                                                )
+                                                Text(
+                                                    text = "Do Not Disturb is verified",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                                )
+                                            }
+                                            Text(
+                                                text = "Quietie's own Android 15+ rule is ready. Your existing modes and schedules remain untouched.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            dndRecord?.let { LayeredVerificationPills(layers = it.layers) }
+                                        }
+                                    }
+                                    QuietiePillButton(
+                                        text = "Continue to My Apps",
+                                        onClick = { goTo(OnboardingStage.MY_APPS) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "on02_dnd_verified_continue",
+                                    )
+                                }
+
+                                isDndRestricted -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Tune,
+                                            contentDescription = "Rule disabled",
+                                            tint = extra.attentionBannerTitle,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                        Text(
+                                            text = "Quietie's Android rule is turned off",
+                                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Quietie respects your Android settings and will not re-enable a disabled rule silently. Open Android settings to turn it back on.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    QuietiePillButton(
+                                        text = "Review Quietie rule in Settings",
+                                        onClick = onOpenQuietieRuleSettings,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "on02_review_rule",
+                                    )
+                                    TextButton(
+                                        onClick = onPauseToLimitedHome,
+                                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                                    ) {
+                                        Text("Pause setup for now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+
+                                isDndFunctionalIssue -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ErrorOutline,
+                                            contentDescription = "Check needed",
+                                            tint = extra.attentionBannerTitle,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                        Text(
+                                            text = "Confirm Quiet rule readiness",
+                                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                    }
+                                    Text(
+                                        text = functionalCheckResult?.detail ?: dndRecord?.summary.orEmpty(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    dndRecord?.let { LayeredVerificationPills(layers = it.layers) }
+                                    QuietiePillButton(
+                                        text = "Run safe DND rule check",
+                                        onClick = onRunSafeDndCheck,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "on02_run_safe_check",
+                                    )
+                                    TextButton(
+                                        onClick = { goTo(OnboardingStage.MY_APPS) },
+                                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                                    ) {
+                                        Text("Continue to My Apps", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+
+                                else -> {
+                                    // NOT_GRANTED, REQUESTING, or DENIED/REVOKED recovery
+                                    Text(
+                                        text = if (isDndRecovery) "One more step." else "Allow Quietie to quiet your phone.",
+                                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Text(
+                                        text = if (isDndRecovery) {
+                                            "Do Not Disturb access isn't enabled yet. Follow the short guide below, then tap Back — Quietie verifies automatically."
+                                        } else {
+                                            "Quietie creates its own Android 15+ Do Not Disturb rule so it never disrupts your phone's other modes or schedules."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    NumberedStepsCard(
+                                        title = "3 quick taps in Android Settings",
+                                        steps = listOf(
+                                            "Find and tap Quietie in the Do Not Disturb list.",
+                                            "Switch Allow Do Not Disturb ON.",
+                                            "Return to Quietie — setup continues automatically.",
+                                        ),
+                                    )
+                                    OemGuidanceCard(
+                                        spec = oemSpec,
+                                        initiallyExpanded = isDndRecovery,
+                                    )
+                                    QuietiePillButton(
+                                        text = if (isDndRecovery) "Try again · Open Settings" else "Open Do Not Disturb settings",
+                                        onClick = onOpenDndSettings,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "on02_open_dnd_settings",
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        TextButton(
+                                            onClick = onPauseToLimitedHome,
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        ) {
+                                            Text("Pause setup", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        TextButton(
+                                            onClick = { goTo(OnboardingStage.MY_APPS) },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        ) {
+                                            Text("Configure rules first ›", color = extra.primaryButtonBg)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // STAGE 3: MY APPS
+                    OnboardingStage.MY_APPS -> {
+                        val existingIds = remember(configuredApps) { configuredApps.map { it.id }.toSet() }
+                        val recommended = remember(discoveredApps, configuredApps) {
+                            (configuredApps + discoveredApps.filterNot { it.id in existingIds })
+                                .distinctBy { it.id }
+                                .take(8)
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Text(
                                 text = "Choose your apps.",
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Suggested apps",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "Pick which apps should reach you during Quiet. Everything else stays calm.",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("WhatsApp", "Gmail", "Calendar", "WeChat", "Instagram").forEach { name ->
-                                    val chosen = name in selectedApps
+                                recommended.forEach { app ->
+                                    val isAdded = app.id in existingIds
                                     QuietieCard(
                                         cornerRadius = 14.dp,
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                                        onClick = {
-                                            selectedApps = if (chosen) selectedApps - name else selectedApps + name
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        onClick = { if (!isAdded) onQuickAddApp(app) },
+                                        modifier = Modifier.fillMaxWidth().testTag("on03_app_${app.id}"),
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Text(name, style = MaterialTheme.typography.bodyLarge)
-                                            QuietieCheckbox(checked = chosen)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                DimensionalAppIcon(app = app)
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(app.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                                                    Text(
+                                                        text = if (isAdded) "Added · ${app.behavior.name.lowercase().replaceFirstChar { it.uppercase() }}" else "Tap to add",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            QuietieCheckbox(checked = isAdded)
                                         }
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 48.dp)
-                                    .clickable(onClick = onOpenAddApps),
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onOpenAddApps)
+                                    .padding(horizontal = 4.dp),
                             ) {
                                 Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp), tint = extra.primaryButtonBg)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Search or add other apps",
+                                    text = "Search all installed apps",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     color = extra.primaryButtonBg,
                                 )
                             }
-                            Spacer(modifier = Modifier.height(16.dp))
-                            QuietiePillButton(
-                                text = "Continue · ${selectedApps.size} apps",
-                                onClick = { step = 2 },
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "on02_continue",
-                            )
-                            TextButton(onClick = { step = 2 }) {
-                                Text("Set up later", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
 
-                        // ON-03 (p.2)
-                        2 -> {
+                            // Optional Tier 3 Usage Access — completely skippable
+                            if (usageRecord?.state != PermissionState.READY) {
+                                Surface(
+                                    onClick = onOpenUsageAccess,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Recent app suggestions (Optional)", style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                text = "Skip anytime — Quietie already lists launcher apps without it.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Text("Optional ›", style = MaterialTheme.typography.labelMedium, color = extra.primaryButtonBg)
+                                    }
+                                }
+                            }
+
+                            QuietiePillButton(
+                                text = "Continue · ${configuredApps.size} apps",
+                                onClick = { goTo(OnboardingStage.MY_PEOPLE) },
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "on03_apps_continue",
+                            )
+                        }
+                    }
+
+                    // STAGE 4: MY PEOPLE
+                    OnboardingStage.MY_PEOPLE -> {
+                        val callScreeningHeld = callRecord?.state == PermissionState.READY
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Text(
                                 text = "Choose your people.",
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Priority callers can reach you in Quiet.",
+                                text = "Add people using Android's zero-permission contact picker. Quietie never asks for full contacts access.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("Emma", "Mum", "Dad").forEach { name ->
-                                    val chosen = name in selectedPeople
-                                    QuietieCard(
-                                        cornerRadius = 14.dp,
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
-                                        onClick = {
-                                            selectedPeople = if (chosen) selectedPeople - name else selectedPeople + name
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+
+                            QuietiePillButton(
+                                text = "Pick from phone contacts",
+                                style = QuietieButtonStyle.SECONDARY,
+                                onClick = onLaunchContactPicker,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "on04_pick_contact",
+                            )
+
+                            if (configuredPeople.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    configuredPeople.take(5).forEach { person ->
+                                        QuietieCard(
+                                            cornerRadius = 14.dp,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Column {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(name, style = MaterialTheme.typography.bodyLarge)
-                                                    if (chosen) {
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Icon(Icons.Outlined.Star, contentDescription = "VIP", tint = extra.brandSage, modifier = Modifier.size(15.dp))
+                                                    ContactAvatar(person = person, size = 36.dp)
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Column {
+                                                        Text(person.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                                                        Text(
+                                                            text = if (person.isVip) "VIP · Priority calls" else person.behavior.name.lowercase().replaceFirstChar { it.uppercase() },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
                                                     }
                                                 }
-                                                Text(
-                                                    text = "Priority calls",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                                                QuietieCheckbox(checked = true)
                                             }
-                                            QuietieCheckbox(checked = chosen)
                                         }
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Contextual 1-tap Call Screening role prompt (Tier 2)
+                            QuietieCard(
+                                cornerRadius = 16.dp,
+                                contentPadding = PaddingValues(14.dp),
+                                onClick = if (!callScreeningHeld) onRequestCallScreeningRole else null,
+                                modifier = Modifier.fillMaxWidth().testTag("on04_call_screening_card"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.PhoneInTalk,
+                                            contentDescription = null,
+                                            tint = if (callScreeningHeld) extra.primaryButtonBg else extra.brandSage,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Caller control (optional · 1 tap)",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            )
+                                            Text(
+                                                text = if (callScreeningHeld) {
+                                                    "Enabled for per-contact Vibrate & Silent rules."
+                                                } else {
+                                                    "Enables per-contact Vibrate-only & Silent calls with zero call-log permission."
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (callScreeningHeld) "Ready ✓" else "Allow ›",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = extra.primaryButtonBg,
+                                    )
+                                }
+                            }
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -305,205 +697,197 @@ fun OnboardingPreviewView(
                                 Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp), tint = extra.primaryButtonBg)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Choose from contacts",
+                                    text = "Manage or add more contacts",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     color = extra.primaryButtonBg,
                                 )
                             }
-                            Spacer(modifier = Modifier.height(16.dp))
+
                             QuietiePillButton(
-                                text = "Continue",
-                                onClick = { step = 3 },
+                                text = "Continue to verification",
+                                onClick = { goTo(OnboardingStage.VERIFY_AND_FINISH) },
                                 modifier = Modifier.fillMaxWidth(),
-                                testTag = "on03_continue",
+                                testTag = "on04_people_continue",
                             )
-                            TextButton(onClick = { step = 3 }) {
-                                Text("Skip for now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    // STAGE 5: VERIFY & FINISH
+                    OnboardingStage.VERIFY_AND_FINISH -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Verify your setup.",
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
+                            )
+                            Text(
+                                text = "Check real device readiness before finishing. Quietie never fakes test passes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            QuietieCard(
+                                cornerRadius = 18.dp,
+                                contentPadding = PaddingValues(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "Core Do Not Disturb",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                        PermissionStateChip(
+                                            state = dndRecord?.state ?: if (dndGranted) PermissionState.READY else PermissionState.NOT_GRANTED,
+                                        )
+                                    }
+                                    dndRecord?.let { LayeredVerificationPills(layers = it.layers) }
+                                    if (!isDndReady) {
+                                        QuietiePillButton(
+                                            text = if (dndGranted) "Run safe DND rule check" else "Enable Do Not Disturb",
+                                            style = QuietieButtonStyle.SECONDARY,
+                                            onClick = { if (dndGranted) onRunSafeDndCheck() else onOpenDndSettings() },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            testTag = "on05_verify_dnd_action",
+                                        )
+                                    } else {
+                                        QuietiePillButton(
+                                            text = "Re-run safe DND check",
+                                            style = QuietieButtonStyle.OUTLINED,
+                                            onClick = onRunSafeDndCheck,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            testTag = "on05_rerun_dnd_check",
+                                        )
+                                    }
+                                }
                             }
-                        }
 
-                        // ON-04A (p.3)
-                        3 -> {
-                            Text(
-                                text = "Make it yours.",
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Review your Quiet rules before granting access.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            SummaryRow("My Apps", if (selectedApps.isEmpty()) "None yet" else selectedApps.joinToString(", "))
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                            SummaryRow("My People (VIP)", if (selectedPeople.isEmpty()) "None yet" else selectedPeople.joinToString(", "))
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                            SummaryRow("Other apps", "System default")
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                            SummaryRow("Other callers", "Silent")
-                            Spacer(modifier = Modifier.height(18.dp))
-                            QuietiePillButton(
-                                text = "Confirm rules",
-                                onClick = { step = 4 },
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "on04a_confirm",
-                            )
-                        }
-
-                        // ON-04B (p.3)
-                        4 -> {
-                            Text(
-                                text = "Make it work.",
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Only Do Not Disturb access is needed. Everything else stays optional.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            PermissionCardRow(
-                                title = "Do Not Disturb access · Required",
-                                subtitle = "Applies Quietie's own Zen rule without altering other rules.",
-                                badge = if (dndGranted) "Allowed ✓" else "Allow ›",
-                                onClick = onOpenDndSettings,
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            // Optional Notification Access (Tier 2) — never blocks
                             PermissionCardRow(
                                 title = "Notification recognition · Optional",
-                                subtitle = "Recognises alerts on-device with zero message text stored.",
-                                badge = if (notificationAccessGranted) "Allowed ✓" else "Optional ›",
+                                subtitle = "On-device package metadata only; zero message text stored.",
+                                badge = if (notificationAccessGranted) "Connected ›" else "Optional ›",
                                 onClick = onOpenNotificationRationale,
                             )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            QuietiePillButton(
-                                text = if (dndGranted) "Continue" else "Allow Do Not Disturb",
-                                onClick = { if (dndGranted) step = 5 else onOpenDndSettings() },
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "on04b_continue",
-                            )
-                            TextButton(onClick = { step = 5 }) {
-                                Text("Set up later", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
 
-                        // ON-04C (p.4)
-                        5 -> {
-                            Text(
-                                text = "Ready for quiet?",
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
                             GuidedTestContent(
                                 soundTested = soundTested,
                                 vibrationTested = vibrationTested,
-                                onPlaySound = { soundTested = true },
-                                onPlayVibration = { vibrationTested = true },
+                                onPlaySound = {
+                                    soundTested = true
+                                    testFeedback = onPlaySoundTest()
+                                },
+                                onPlayVibration = {
+                                    vibrationTested = true
+                                    testFeedback = onPlayVibrationTest()
+                                },
                             )
-                            Spacer(modifier = Modifier.height(18.dp))
+
+                            if (!testFeedback.isNullOrBlank()) {
+                                Text(
+                                    text = testFeedback!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extra.primaryButtonBg,
+                                )
+                            }
+
                             QuietiePillButton(
-                                text = "Finish setup",
-                                onClick = { step = 6 },
+                                text = "Continue",
+                                onClick = { goTo(OnboardingStage.ADD_QUIET_BUTTON) },
                                 modifier = Modifier.fillMaxWidth(),
-                                testTag = "on04c_finish",
+                                testTag = "on05_continue_widget",
                             )
-                            TextButton(onClick = { step = 6 }) {
-                                Text("Skip tests", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    // STAGE 6: ADD YOUR QUIET BUTTON + FINISH IN NORMAL
+                    OnboardingStage.ADD_QUIET_BUTTON, OnboardingStage.COMPLETED -> {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = extra.widgetQuietBg,
+                            modifier = Modifier.size(92.dp),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(Icons.Outlined.DarkMode, contentDescription = null, tint = extra.widgetQuietFg, modifier = Modifier.size(26.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text("Quiet", style = MaterialTheme.typography.labelLarge, color = extra.widgetQuietFg)
                             }
                         }
-
-                        // ON-05 (p.4)
-                        6 -> {
-                            Surface(
-                                shape = RoundedCornerShape(22.dp),
-                                color = extra.widgetQuietBg,
-                                modifier = Modifier.size(96.dp),
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "One tap. That is all.",
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Pin the free 1×1 Quiet button to your home screen, or add Quietie to Android Quick Settings.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        QuietiePillButton(
+                            text = "Add home screen widget",
+                            style = QuietieButtonStyle.SECONDARY,
+                            onClick = onPinMiniWidget,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "on06_add_widget",
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        QuietieCard(
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
                                 ) {
-                                    Icon(Icons.Outlined.DarkMode, contentDescription = null, tint = extra.widgetQuietFg, modifier = Modifier.size(26.dp))
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text("Quiet", style = MaterialTheme.typography.labelLarge, color = extra.widgetQuietFg)
+                                    Icon(Icons.Outlined.LightMode, contentDescription = "Normal", modifier = Modifier.size(22.dp))
+                                }
+                                Column {
+                                    Text(
+                                        text = if (isDndReady) "Starting in Normal" else "Starting in Normal (Setup paused)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    )
+                                    Text(
+                                        text = "Quietie never turns on Quiet automatically during setup. Tap Quiet whenever you are ready.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text("One tap. That is all.", style = MaterialTheme.typography.headlineMedium)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Add the free 1×1 Quiet button to your home screen.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            QuietiePillButton(
-                                text = "Add home screen widget",
-                                onClick = onOpenWidgetManualFallback,
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "on05_add_widget",
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            TextButton(onClick = { step = 7 }) {
-                                Text("Maybe later", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(
-                                text = "If your launcher does not support pinning, manual instructions (EX-02) appear automatically.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
-
-                        // ON-06 (p.4)
-                        else -> {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(92.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                            ) {
-                                Icon(Icons.Outlined.LightMode, contentDescription = "Normal", modifier = Modifier.size(34.dp))
-                            }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text("Normal", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("You are ready.", style = MaterialTheme.typography.headlineMedium)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Quietie starts in Normal and never activates Quiet automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            QuietiePillButton(
-                                text = "Go to Home",
-                                onClick = onFinishToHomeNormal,
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "on06_go_home",
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            QuietiePillButton(
-                                text = "Try Pro for 14 days",
-                                style = QuietieButtonStyle.SECONDARY,
-                                onClick = onOpenTrialIntro,
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "on06_try_pro",
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Trial is optional. No card or automatic charge.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        QuietiePillButton(
+                            text = "Go to Home",
+                            onClick = onFinishToHomeNormal,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "on06_go_home",
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(
+                            onClick = onOpenTrialIntro,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("on06_try_pro"),
+                        ) {
+                            Text("Explore 14-day Pro trial (optional · no card)", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
                 }
             }
         }
@@ -521,20 +905,20 @@ fun GuidedTestContent(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         GuidedTestRow(
             title = "Notification sound",
-            subtitle = if (soundTested) "Played locally" else "Local preview",
+            subtitle = if (soundTested) "Played locally on device" else "Local audio preview",
             actionLabel = "Play",
             onClick = onPlaySound,
         )
         GuidedTestRow(
             title = "Vibration",
-            subtitle = if (vibrationTested) "Played locally" else "Local preview",
+            subtitle = if (vibrationTested) "Played locally on device" else "Local haptic preview",
             actionLabel = "Play",
             onClick = onPlayVibration,
         )
         GuidedTestRow(
             title = "Priority call",
-            subtitle = "Real cellular call needed on device",
-            actionLabel = "Test",
+            subtitle = "User-assisted: requires a real incoming call",
+            actionLabel = "Info",
             onClick = {},
         )
         Surface(
@@ -543,7 +927,7 @@ fun GuidedTestContent(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "Call test: not tested · Quietie never marks real call delivery as passed without an actual call.",
+                text = "Call test: user-assisted · Quietie never marks real call delivery as passed without an actual incoming call.",
                 style = MaterialTheme.typography.labelSmall,
                 color = extra.warningText,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -585,50 +969,6 @@ private fun GuidedTestRow(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun OnboardingModeCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    highlighted: Boolean = false,
-) {
-    val extra = LocalQuietieColors.current
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (highlighted) extra.switchActiveFill else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(14.dp),
-        ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SummaryRow(label: String, value: String) {
-    Row(
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .padding(vertical = 6.dp),
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
     }
 }
 

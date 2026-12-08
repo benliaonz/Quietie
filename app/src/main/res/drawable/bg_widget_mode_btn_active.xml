@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Subtle luminous sage glow rim -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#30B2D3AE" />
+            <corners android:radius="18dp" />
+        </shape>
+    </item>
+    <!-- Highlighted sage-obsidian active button -->
+    <item
+        android:bottom="1.5dp"
+        android:left="1.5dp"
+        android:right="1.5dp"
+        android:top="1.5dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#253628"
+                android:startColor="#3A523E"
+                android:type="linear" />
+            <stroke
+                android:width="1.5dp"
+                android:color="#B2D3AE" />
+            <corners android:radius="16.5dp" />
+        </shape>
+    </item>
+</layer-list>

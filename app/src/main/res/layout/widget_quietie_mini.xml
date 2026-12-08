@@ -1,33 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_widget_normal"
+    android:background="@drawable/bg_widget_obsidian_mini_quiet"
     android:clickable="true"
     android:contentDescription="@string/poc_widget_mini_desc"
     android:focusable="true"
-    android:gravity="center"
-    android:orientation="vertical"
-    android:padding="6dp">
+    android:padding="4dp">
 
-    <ImageView
-        android:id="@+id/widget_icon"
-        android:layout_width="22dp"
-        android:layout_height="22dp"
-        android:contentDescription="@string/poc_state_normal"
-        android:src="@drawable/ic_widget_sun" />
+    <LinearLayout
+        android:id="@+id/widget_dial_well"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_widget_dial_ring_quiet"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="4dp">
 
-    <TextView
-        android:id="@+id/widget_label"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="@string/poc_state_normal"
-        android:textColor="#1A1B19"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        <ImageView
+            android:id="@+id/widget_icon"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:contentDescription="@string/poc_state_quiet"
+            android:src="@drawable/ic_widget_moon" />
 
-</LinearLayout>
+        <TextView
+            android:id="@+id/widget_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/poc_state_quiet"
+            android:textColor="#C4DAC0"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+</FrameLayout>

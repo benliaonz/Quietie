@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
@@ -18,7 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * 2x1 Classic Home-Screen Widget (Pro · WG-04) synced to QuietieStateStore.
+ * 2x1 Classic Home-Screen Widget (Obsidian Dial Capsule) synced to QuietieStateStore.
  */
 class QuietieClassicWidgetProvider : AppWidgetProvider() {
 
@@ -26,7 +27,10 @@ class QuietieClassicWidgetProvider : AppWidgetProvider() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val state = QuietiePocCoordinator(context).stateStore.readSnapshot()
+                val coordinator = QuietiePocCoordinator(context)
+                val prefs = coordinator.stateStore.readPreferences()
+                QuietieWidgetLocale.saveLanguageCode(context, prefs.languageCode)
+                val state = coordinator.resolveAuthoritativeSurfaceState()
                 val views = buildRemoteViews(context, state)
                 appWidgetIds.forEach { appWidgetManager.updateAppWidget(it, views) }
             } finally {
@@ -59,6 +63,16 @@ class QuietieClassicWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_CLASSIC_TOGGLE = "com.aistudio.quietie.ACTION_CLASSIC_WIDGET_TOGGLE"
 
+        fun requestPinClassicWidget(context: Context): Boolean =
+            QuietieWidgetLocale.requestPin(
+                context = context,
+                providerClass = QuietieClassicWidgetProvider::class.java,
+                previewViews = buildRemoteViews(
+                    context = context,
+                    state = QuietieLiveState(effectiveMode = EffectiveModeState.QUIET),
+                ),
+            )
+
         fun refreshAll(context: Context, state: QuietieLiveState) {
             val mgr = AppWidgetManager.getInstance(context) ?: return
             val provider = ComponentName(context, QuietieClassicWidgetProvider::class.java)
@@ -70,36 +84,55 @@ class QuietieClassicWidgetProvider : AppWidgetProvider() {
 
         fun buildRemoteViews(context: Context, state: QuietieLiveState): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_quietie_classic)
+            val copy = QuietieWidgetLocale.copyFor(context)
+
             when (state.effectiveMode) {
                 EffectiveModeState.QUIET -> {
-                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_quiet)
-                    views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_moon)
-                    views.setTextViewText(R.id.widget_classic_title, state.activeProfileName.ifBlank { "Quiet" })
+                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_pill_quiet)
+                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_quiet)
+                    views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_moon_dark)
+                    val title = if (state.activeProfileId == "quiet" || state.activeProfileName.equals("Quiet", ignoreCase = true)) {
+                        copy.quietShort
+                    } else {
+                        state.activeProfileName.ifBlank { copy.quietShort }
+                    }
+                    views.setTextViewText(R.id.widget_classic_title, title)
                     views.setTextViewText(
                         R.id.widget_classic_subtitle,
-                        state.manualOverrideDurationLabel ?: context.getString(R.string.poc_widget_tap_to_switch),
+                        state.manualOverrideDurationLabel ?: copy.priorityOnlySub,
                     )
-                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#F5F4F0"))
-                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#D9E2D4"))
+                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#F4F6F3"))
+                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#A4B4A6"))
+                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", R.drawable.bg_widget_switch_track_on)
+                    views.setViewVisibility(R.id.widget_classic_thumb_on, View.VISIBLE)
+                    views.setViewVisibility(R.id.widget_classic_thumb_off, View.GONE)
                 }
                 EffectiveModeState.CHECK, EffectiveModeState.LIMITED -> {
-                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_check)
+                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_pill_check)
+                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_check)
                     views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_check)
                     views.setTextViewText(
                         R.id.widget_classic_title,
-                        if (state.effectiveMode == EffectiveModeState.LIMITED) "Limited" else "Check",
+                        if (state.effectiveMode == EffectiveModeState.LIMITED) copy.limitedShort else copy.checkShort,
                     )
-                    views.setTextViewText(R.id.widget_classic_subtitle, "Tap to review permissions")
-                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#8C5A2B"))
-                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#8C5A2B"))
+                    views.setTextViewText(R.id.widget_classic_subtitle, copy.tapToReviewSub)
+                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#F5D19B"))
+                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#C7A474"))
+                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", R.drawable.bg_widget_switch_track_off)
+                    views.setViewVisibility(R.id.widget_classic_thumb_on, View.GONE)
+                    views.setViewVisibility(R.id.widget_classic_thumb_off, View.VISIBLE)
                 }
                 else -> {
-                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_normal)
+                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_pill_normal)
+                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_normal)
                     views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_sun)
-                    views.setTextViewText(R.id.widget_classic_title, context.getString(R.string.poc_state_normal))
-                    views.setTextViewText(R.id.widget_classic_subtitle, context.getString(R.string.poc_widget_tap_to_switch))
-                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#1A1B19"))
-                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#575953"))
+                    views.setTextViewText(R.id.widget_classic_title, copy.normalShort)
+                    views.setTextViewText(R.id.widget_classic_subtitle, copy.allAlertsNormalSub)
+                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#EFF2EE"))
+                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#939A95"))
+                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", R.drawable.bg_widget_switch_track_off)
+                    views.setViewVisibility(R.id.widget_classic_thumb_on, View.GONE)
+                    views.setViewVisibility(R.id.widget_classic_thumb_off, View.VISIBLE)
                 }
             }
 

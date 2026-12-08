@@ -1,5 +1,6 @@
 package com.example.stagea
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,34 +22,44 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalQuietieColors
+import com.example.ui.theme.ceramicPuck
 
 /**
  * APP-01 (p.6) — Add Apps Sheet (Suggested for you + Other installed apps + EX-01 link)
@@ -393,7 +404,12 @@ fun AddPeopleSheet(
 }
 
 /**
- * PE-02 (p.7) — Contact Detail & Always Reach Me Sheet
+ * PE-02 — Tactile Contact Detail Sheet matching video frames `00:04`–`00:06`:
+ * - Translucent warm porcelain sheet with centered portrait avatar + green status badge
+ * - Name + phone number subtitle
+ * - `Allow Emergency Calls` & `Override Sound Settings` sage green switches
+ * - Interactive tactile `Priority Level` slider (`High` -> `Max`) updating the contact row live
+ * - Collapsible `More alert options` section preserving full ringtone/channel/conflict/remove controls
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -407,77 +423,324 @@ fun ContactDetailSheet(
     onPreviewConflict: () -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
+    onToggleOverrideSound: () -> Unit = {},
+    onUpdatePriorityLevel: (Float) -> Unit = {},
+    onPriorityTick: () -> Unit = {},
+    callScreeningRoleHeld: Boolean = true,
+    onRequestCallScreeningRole: () -> Unit = {},
 ) {
     val extra = LocalQuietieColors.current
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background) {
+    var sliderValue by remember(person.id, person.priorityLevel) {
+        mutableFloatStateOf(person.priorityLevel)
+    }
+    var lastDetent by remember(person.id) {
+        mutableIntStateOf((person.priorityLevel * 4f).toInt())
+    }
+    var showMoreOptions by remember { mutableStateOf(false) }
+
+    val sageSwitchColors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = extra.primaryButtonBg,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = Color.White,
+        uncheckedTrackColor = extra.trackBg,
+        uncheckedBorderColor = Color.Transparent,
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        scrimColor = Color.Black.copy(alpha = 0.24f),
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 8.dp),
+                .padding(horizontal = 24.dp, vertical = 4.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(68.dp).clip(CircleShape).background(extra.switchActiveFill),
-            ) {
-                Text(person.initial, style = MaterialTheme.typography.headlineMedium)
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(person.name, style = MaterialTheme.typography.titleLarge)
-            Spacer(modifier = Modifier.height(14.dp))
-
-            QuietieCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
+            // Header row: centered portrait avatar + top-right 1-tap Remove icon button
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.align(Alignment.Center)) {
+                    ContactAvatar(
+                        person = person,
+                        size = 72.dp,
+                        showStatusDot = person.hasActiveIndicator || person.isVip,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        onRemove()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .testTag("contact_quick_remove_button"),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Always Reach Me", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                            if (person.isVip) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(Icons.Outlined.Star, contentDescription = "VIP", tint = extra.brandSage, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Text("Priority phone calls", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = person.isVip, onCheckedChange = { onToggleVip() })
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "${strings.removeAction} ${person.name}",
+                        tint = extra.warningText,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = person.name,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            if (person.phoneNumber.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = person.phoneNumber,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            Spacer(modifier = Modifier.height(12.dp))
+            // Row 1: Allow Emergency Calls
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable(onClick = onToggleVip)
+                    .testTag("contact_allow_emergency_calls"),
             ) {
-                Text("Quiet · Phone calls", style = MaterialTheme.typography.bodyMedium)
-                InlineAlertSegmentedControl(
-                    itemName = person.name,
-                    current = person.behavior,
-                    muted = false,
-                    onSelect = onUpdateBehavior,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Call,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = strings.allowEmergencyCalls,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Switch(
+                    checked = person.isVip,
+                    onCheckedChange = { onToggleVip() },
+                    colors = sageSwitchColors,
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-            RuleSheetRow("Ringtone", "${person.ringtoneName} ›", onClick = onOpenRingtonePicker)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-            RuleSheetRow("Vibration", "Device support required · Check", onClick = onOpenPersonalChannels)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-            RuleSheetRow("Personal alert settings (PE-03)", "Boundaries ›", onClick = onOpenPersonalChannels)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-            RuleSheetRow("Preview conflict (CF-01 / BS-01)", "›", onClick = onPreviewConflict)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-            RuleSheetRow("Remove from My People", "›") {
-                onRemove()
-                onDismiss()
+
+            // Row 2: Override Sound Settings
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable(onClick = onToggleOverrideSound)
+                    .testTag("contact_override_sound_settings"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = strings.overrideSoundSettings,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Switch(
+                    checked = person.overrideSoundSettings,
+                    onCheckedChange = { onToggleOverrideSound() },
+                    colors = sageSwitchColors,
+                )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Row 3: Priority Level (High -> Max) tactile porcelain slider
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    text = strings.priorityLevel,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                        contentDescription = strings.priorityLevel,
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Slider(
+                        value = sliderValue,
+                        onValueChange = { next ->
+                            sliderValue = next
+                            val detent = (next * 4f).toInt()
+                            if (detent != lastDetent) {
+                                lastDetent = detent
+                                onPriorityTick()
+                            }
+                            onUpdatePriorityLevel(next)
+                        },
+                        valueRange = 0f..1f,
+                        thumb = {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .ceramicPuck(cornerRadius = null),
+                            )
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = extra.primaryButtonBg,
+                            inactiveTrackColor = extra.trackBg,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("contact_priority_slider"),
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 34.dp, end = 4.dp),
+                ) {
+                    Text(
+                        text = "High",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (sliderValue < 0.72f) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = if (sliderValue < 0.72f) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Text(
+                        text = "Max",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (sliderValue >= 0.72f) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (sliderValue >= 0.72f) {
+                            extra.primaryButtonBg
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+
+            // If Vibrate or Silent is set and Call Screening role isn't granted yet, offer 1-tap enable
+            if (!callScreeningRoleHeld &&
+                (person.behavior == AlertBehavior.VIBRATE || person.behavior == AlertBehavior.SILENT)
+            ) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    onClick = onRequestCallScreeningRole,
+                    shape = RoundedCornerShape(14.dp),
+                    color = extra.warningBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("contact_enable_call_screening_pill"),
+                ) {
+                    Text(
+                        text = strings.enableCallerControlHint,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = extra.warningText,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
+            // Discreet collapsible secondary options to keep the sheet clean like the video
+            TextButton(
+                onClick = { showMoreOptions = !showMoreOptions },
+                modifier = Modifier.testTag("contact_more_options_toggle"),
+            ) {
+                Text(
+                    text = if (showMoreOptions) strings.hideAlertOptions else strings.moreAlertOptions,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            AnimatedVisibility(visible = showMoreOptions) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp),
+                    ) {
+                        Text(
+                            text = "Quiet · Phone calls",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        InlineAlertSegmentedControl(
+                            itemName = person.name,
+                            current = person.behavior,
+                            muted = false,
+                            onSelect = onUpdateBehavior,
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    RuleSheetRow("Ringtone", "${person.ringtoneName} ›", onClick = onOpenRingtonePicker)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    RuleSheetRow("Personal alert settings", "Boundaries ›", onClick = onOpenPersonalChannels)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    RuleSheetRow("Preview conflict", "›", onClick = onPreviewConflict)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    RuleSheetRow("${strings.removeAction} · ${person.name}", "›") {
+                        onRemove()
+                        onDismiss()
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
-            QuietiePillButton(text = strings.done, onClick = onDismiss, modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
@@ -655,7 +918,7 @@ fun ResolveConflictSheet(
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Applies to this profile only. Channel-level sender filtering requires Stage B verification.",
+                text = "Applies to this profile only. Sender-level filtering requires Notification access.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

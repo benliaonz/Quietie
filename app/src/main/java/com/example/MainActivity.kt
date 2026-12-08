@@ -1,5 +1,12 @@
 package com.example
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +26,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,19 +37,25 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.poc.domain.EffectiveModeState
 import com.example.poc.domain.HapticPatternSpec
+import com.example.poc.permission.ManagedPermission
+import com.example.poc.permission.OnboardingStage
+import com.example.poc.permission.PermissionState
+import com.example.poc.platform.AudioHapticPocAdapter
 import com.example.poc.platform.QuietieMiniWidgetProvider
-import com.example.poc.platform.QuietieNotificationListenerService
 import com.example.poc.ui.QuietieViewModel
 import com.example.poc.ui.toPreviewMode
 import com.example.poc.ui.toPreviewState
@@ -47,15 +65,19 @@ import com.example.stagea.AlertBehavior
 import com.example.stagea.AppDetailSheet
 import com.example.stagea.AppearanceLanguageView
 import com.example.stagea.AudioHapticPickerSheet
+import com.example.stagea.AuthorPinGateSheet
+import com.example.stagea.AuthorTestingPanelSheet
 import com.example.stagea.BrandLogoReviewView
 import com.example.stagea.ContactDetailSheet
+import com.example.stagea.DndPermissionGateSheet
 import com.example.stagea.HealthCheckView
 import com.example.stagea.HomeSegment
 import com.example.stagea.HomeTabScreen
 import com.example.stagea.MainTab
-import com.example.stagea.NotificationAccessSheet
+import com.example.stagea.NotificationListenerGateSheet
 import com.example.stagea.OnboardingPreviewView
 import com.example.stagea.OtherRulesSheet
+import com.example.stagea.PermissionRevokedSheet
 import com.example.stagea.PersonalAlertChannelsSheet
 import com.example.stagea.PreviewEffectiveState
 import com.example.stagea.PreviewModal
@@ -63,7 +85,6 @@ import com.example.stagea.PreviewSchedule
 import com.example.stagea.PrivacyHelpSheet
 import com.example.stagea.ProfileEditorView
 import com.example.stagea.ProfilesTabScreen
-import com.example.stagea.QuickDndAccessSheet
 import com.example.stagea.QuickQuietSheet
 import com.example.stagea.QuietieFloatingBottomDock
 import com.example.stagea.QuietieLanguage
@@ -90,6 +111,7 @@ import com.example.stagea.WidgetsPreviewView
 import com.example.stagea.stringsFor
 import com.example.ui.theme.QuietieTheme
 import com.example.ui.theme.QuietieThemeMode
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,9 +123,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: QuietieViewModel = viewModel()
             val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
-            val themeMode = remember(prefs.themeModeName) {
+            val systemDark = isSystemInDarkTheme()
+            val baseThemeMode = remember(prefs.themeModeName) {
                 runCatching { QuietieThemeMode.valueOf(prefs.themeModeName) }
                     .getOrDefault(QuietieThemeMode.ZEN)
+            }
+            val themeMode = remember(baseThemeMode, prefs.followSystemDark, systemDark) {
+                if (!prefs.followSystemDark) {
+                    baseThemeMode
+                } else if (baseThemeMode == QuietieThemeMode.SOFT_UI || baseThemeMode == QuietieThemeMode.MIDNIGHT) {
+                    if (systemDark) QuietieThemeMode.MIDNIGHT else QuietieThemeMode.SOFT_UI
+                } else {
+                    if (systemDark) QuietieThemeMode.ZEN_DARK else QuietieThemeMode.ZEN
+                }
             }
 
             SideEffect {
@@ -151,6 +183,9 @@ private fun QuietieAppShell(
     val otherAppsPolicy by viewModel.otherAppsPolicy.collectAsStateWithLifecycle()
     val otherCallersPolicy by viewModel.otherCallersPolicy.collectAsStateWithLifecycle()
     val pendingDndAction by viewModel.pendingDndAction.collectAsStateWithLifecycle()
+    val permissionGateReport by viewModel.permissionGateReport.collectAsStateWithLifecycle()
+    val functionalCheckResult by viewModel.functionalCheckResult.collectAsStateWithLifecycle()
+    val revokedAlertPending by viewModel.revokedAlertPending.collectAsStateWithLifecycle()
 
     val language = remember(prefs.languageCode) {
         runCatching { QuietieLanguage.valueOf(prefs.languageCode) }.getOrDefault(QuietieLanguage.EN)
@@ -158,6 +193,9 @@ private fun QuietieAppShell(
     val strings = remember(language) { stringsFor(language) }
     val entitlementEval = remember(prefs, apps, people) { viewModel.evaluateEntitlement() }
     val entitlement = entitlementEval.status.toPreviewMode()
+    val authorTestingAvailable = remember { viewModel.isAuthorTestingAvailable() }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     var previewStateOverride by remember { mutableStateOf<PreviewEffectiveState?>(null) }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
@@ -169,16 +207,71 @@ private fun QuietieAppShell(
     var activeModal by remember { mutableStateOf<PreviewModal?>(null) }
     var pendingSafImportIsRingtone by remember { mutableStateOf(false) }
     var pendingSafTargetId by remember { mutableStateOf<String?>(null) }
+    var autoOnboardingChecked by remember { mutableStateOf(false) }
 
-    // Re-probe live Android permissions when returning from Android Settings; auto-complete pending Quiet activation
+    val savedOnboardingStage = remember(prefs.onboardingStageName) {
+        runCatching { OnboardingStage.valueOf(prefs.onboardingStageName) }
+            .getOrDefault(OnboardingStage.WELCOME)
+    }
+
+    // Automatically open 6-stage onboarding on fresh install (once persisted prefs have loaded)
+    LaunchedEffect(prefs.initialSeedDone, prefs.onboardingCompleted, prefs.onboardingPaused) {
+        if (prefs.initialSeedDone && !autoOnboardingChecked) {
+            autoOnboardingChecked = true
+            if (!prefs.onboardingCompleted && !prefs.onboardingPaused && !openHealthCheckInitially) {
+                subRoute = SettingsSubRoute.ONBOARDING
+            }
+        }
+    }
+
+    // Show calm post-onboarding revocation recovery modal if DND access was turned off externally
+    LaunchedEffect(revokedAlertPending) {
+        if (revokedAlertPending && activeModal == null && subRoute != SettingsSubRoute.ONBOARDING) {
+            activeModal = PreviewModal.PermissionRevoked
+        }
+    }
+
+    // Reactive guard: never trap the user on a DND/Revoked sheet if Android reports DND is granted
+    val dndGateState = permissionGateReport.record(ManagedPermission.DND_CORE).state
+    LaunchedEffect(activeModal, envSnapshot.dndGranted, dndGateState) {
+        when (activeModal) {
+            PreviewModal.PermissionRevoked -> {
+                if (envSnapshot.dndGranted) {
+                    activeModal = null
+                    snackbarHostState.showSnackbar("Do Not Disturb access restored.")
+                }
+            }
+            PreviewModal.QuickDndAccess -> {
+                if (envSnapshot.dndGranted &&
+                    dndGateState != PermissionState.READY &&
+                    dndGateState != PermissionState.VERIFYING &&
+                    dndGateState != PermissionState.RESTRICTED
+                ) {
+                    viewModel.verifyDndIfNeededWhileSheetOpen()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    // Re-probe live Android permissions & system DND status automatically when returning from Android Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppResumed {
-                    if (activeModal == PreviewModal.QuickDndAccess) {
-                        activeModal = null
-                    }
-                }
+                viewModel.onAppResumed(
+                    onDndGrantCompleted = {
+                        if (activeModal == PreviewModal.PermissionRevoked) {
+                            activeModal = null
+                        }
+                        // When PreviewModal.QuickDndAccess is open, DndPermissionGateSheet enters READY,
+                        // shows a brief tactile checkmark confirmation (~700ms), and auto-dismisses cleanly.
+                    },
+                    onDndRecoveryNeeded = {
+                        if (subRoute != SettingsSubRoute.ONBOARDING) {
+                            activeModal = PreviewModal.QuickDndAccess
+                        }
+                    },
+                )
             } else if (event == Lifecycle.Event.ON_STOP) {
                 viewModel.stopAudioHaptics()
             }
@@ -190,6 +283,30 @@ private fun QuietieAppShell(
         }
     }
 
+    // Live foreground BroadcastReceiver for external Android DND toggles (Quick Settings / OS Settings)
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                if (action == NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED ||
+                    action == NotificationManager.ACTION_NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED
+                ) {
+                    viewModel.onSystemDndChangedExternally()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(NotificationManager.ACTION_NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
     LaunchedEffect(subRoute) {
         if (subRoute == SettingsSubRoute.RESTORE_SETTINGS) {
             viewModel.loadRestorePlan()
@@ -198,12 +315,134 @@ private fun QuietieAppShell(
         }
     }
 
-    // Zero-permission Android native Contact Picker (PE-01)
+    // Zero-permission Android Phone Contact Picker (captures real phone number for CallScreeningService)
     val contactPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickContact(),
-    ) { uri ->
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val uri = result.data?.data
         if (uri != null) {
             viewModel.importPickedContactUri(uri)
+        }
+    }
+
+    fun launchPhoneContactPicker() {
+        runCatching {
+            contactPickerLauncher.launch(viewModel.coordinator.appsContactsAdapter.createPickPhoneContactIntent())
+        }
+    }
+
+    // Play-compliant ROLE_CALL_SCREENING request launcher (1-tap native dialog)
+    val callScreeningRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.refreshProbes()
+        viewModel.onSystemDndChangedExternally()
+    }
+
+    fun launchCallScreeningRoleRequest() {
+        val route = viewModel.preparePermissionRoute(ManagedPermission.CALL_SCREENING)
+        val intent = route.intent
+        if (intent != null) {
+            runCatching { callScreeningRoleLauncher.launch(intent) }
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Call Screening role is unavailable on this device.")
+            }
+        }
+    }
+
+    // Tier 2 on-demand POST_NOTIFICATIONS launcher — ONLY requested if user triggers listener self-test
+    val postNotificationsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshProbes()
+        if (granted) {
+            viewModel.runLocalListenerSelfTest()
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Notification permission is optional — only needed for the local self-test.")
+            }
+        }
+    }
+
+    // App notification permission launcher (prompts runtime dialog first; opens Quietie notification settings if denied/disabled)
+    val appNotificationsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshProbes()
+        if (!granted) {
+            runCatching {
+                context.startActivity(viewModel.coordinator.openAppNotificationSettingsIntent(context.packageName))
+            }
+        }
+    }
+
+    fun requestAppNotificationsPermission() {
+        val permGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (permGranted && !envSnapshot.appNotificationsEnabled) {
+            // Permission granted, but user disabled Quietie notifications in OS App Notification Settings
+            runCatching {
+                context.startActivity(viewModel.coordinator.openAppNotificationSettingsIntent(context.packageName))
+            }
+        } else if (!permGranted) {
+            appNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.refreshProbes()
+        }
+    }
+
+    fun triggerListenerSelfTest() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.runLocalListenerSelfTest()
+        } else {
+            postNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun launchManagedPermission(permission: ManagedPermission) {
+        val route = viewModel.preparePermissionRoute(permission)
+        val launched = viewModel.coordinator.intentRouter.launchRouteSafely(route)
+        if (!launched) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Could not open ${route.destinationLabel}. Follow the manual device guide.")
+            }
+        }
+    }
+
+    val supportsDirectRuleSettings = remember(liveState.ownedZenRuleId) {
+        viewModel.supportsDirectZenRuleSettings()
+    }
+
+    fun repairDndRuleInApp(activateQuietAfterRepair: Boolean = false) {
+        viewModel.repairAndVerifyDndRule(
+            activateQuietAfterRepair = activateQuietAfterRepair,
+        ) { passed, detail ->
+            coroutineScope.launch {
+                val msg = if (passed) strings.dndReadyTitle else detail
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+    }
+
+    fun launchQuietieZenRuleSettings() {
+        val route = viewModel.resolveQuietieRuleSettingsRoute()
+        if (route.isAvailable && route.intent != null) {
+            val launched = viewModel.coordinator.intentRouter.launchRouteSafely(route)
+            if (launched) return
+        }
+        // Device (e.g., OPPO ColorOS) does not expose per-rule settings:
+        // repair Quietie's rule directly in-app when DND access is already granted instead of looping back to DND list.
+        if (envSnapshot.dndGranted) {
+            repairDndRuleInApp(activateQuietAfterRepair = false)
+        } else {
+            launchManagedPermission(ManagedPermission.DND_CORE)
         }
     }
 
@@ -229,11 +468,21 @@ private fun QuietieAppShell(
     val activeProfileId = if (liveState.activeProfileId == "normal") "quiet" else liveState.activeProfileId
     val activeProfileName = profiles.firstOrNull { it.id == activeProfileId }?.name ?: strings.stateQuiet
 
-    val importedTones = remember(customAudioAssets) {
-        customAudioAssets.filter { it.kind == "NOTIFICATION" }.map { it.displayName to "Imported audio (SAF)" }
+    val importedToneSubtitle = when (language) {
+        QuietieLanguage.ZH_CN -> "本地导入提示音"
+        QuietieLanguage.ZH_TW -> "本機匯入提示音"
+        QuietieLanguage.EN -> "Custom audio"
     }
-    val importedRingtones = remember(customAudioAssets) {
-        customAudioAssets.filter { it.kind == "RINGTONE" }.map { it.displayName to "Imported ringtone (SAF)" }
+    val importedRingtoneSubtitle = when (language) {
+        QuietieLanguage.ZH_CN -> "本地导入铃声"
+        QuietieLanguage.ZH_TW -> "本機匯入鈴聲"
+        QuietieLanguage.EN -> "Custom ringtone"
+    }
+    val importedTones = remember(customAudioAssets, importedToneSubtitle) {
+        customAudioAssets.filter { it.kind == "NOTIFICATION" }.map { it.displayName to importedToneSubtitle }
+    }
+    val importedRingtones = remember(customAudioAssets, importedRingtoneSubtitle) {
+        customAudioAssets.filter { it.kind == "RINGTONE" }.map { it.displayName to importedRingtoneSubtitle }
     }
 
     BackHandler(enabled = subRoute != SettingsSubRoute.NONE) {
@@ -246,6 +495,12 @@ private fun QuietieAppShell(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = 86.dp),
+            )
+        },
     ) { _ ->
         Box(
             contentAlignment = Alignment.TopCenter,
@@ -275,17 +530,40 @@ private fun QuietieAppShell(
                             onOpenTrialIntro = { activeModal = PreviewModal.TrialIntro },
                             onFinishToHomeNormal = {
                                 previewStateOverride = null
+                                viewModel.completeOnboardingKeepNormal()
                                 activeTab = MainTab.HOME
                                 subRoute = SettingsSubRoute.NONE
                             },
                             onBack = { subRoute = SettingsSubRoute.NONE },
                             dndGranted = envSnapshot.dndGranted,
                             notificationAccessGranted = envSnapshot.listenerEnabledInSettings,
-                            onOpenDndSettings = {
-                                runCatching {
-                                    context.startActivity(viewModel.coordinator.dndAdapter.openPolicyAccessSettingsIntent())
-                                }
+                            onOpenDndSettings = { launchManagedPermission(ManagedPermission.DND_CORE) },
+                            currentStage = savedOnboardingStage,
+                            onChangeStage = { stage -> viewModel.setOnboardingStage(stage) },
+                            onPauseToLimitedHome = {
+                                viewModel.pauseOnboardingToLimitedHome()
+                                activeTab = MainTab.HOME
+                                subRoute = SettingsSubRoute.NONE
                             },
+                            permissionGateReport = permissionGateReport,
+                            oemFamily = viewModel.oemFamily,
+                            functionalCheckResult = functionalCheckResult,
+                            configuredApps = apps,
+                            discoveredApps = discoveredLauncherApps,
+                            configuredPeople = people,
+                            onQuickAddApp = { app -> viewModel.addApps(listOf(app)) },
+                            onLaunchContactPicker = { launchPhoneContactPicker() },
+                            onRequestCallScreeningRole = { launchCallScreeningRoleRequest() },
+                            onOpenUsageAccess = { activeModal = PreviewModal.UsageAccess },
+                            onOpenQuietieRuleSettings = { launchQuietieZenRuleSettings() },
+                            onRunSafeDndCheck = { viewModel.runSafeDndCheck() },
+                            onPlaySoundTest = { viewModel.previewSound("Dew", isRingtone = false) },
+                            onPlayVibrationTest = { viewModel.previewHaptic(HapticPatternSpec.DOUBLE_TAP) },
+                            onPinMiniWidget = {
+                                val pinned = QuietieMiniWidgetProvider.requestPinMiniWidget(context)
+                                if (!pinned) activeModal = PreviewModal.WidgetManualFallback
+                            },
+                            isFirstLaunchFlow = !prefs.onboardingCompleted,
                         )
 
                         SettingsSubRoute.APPEARANCE_LANGUAGE -> AppearanceLanguageView(
@@ -294,14 +572,40 @@ private fun QuietieAppShell(
                             onSelectTheme = { viewModel.setThemeMode(it) },
                             onSelectLanguage = { viewModel.setLanguage(it) },
                             onBack = { subRoute = SettingsSubRoute.NONE },
+                            hasProAccess = entitlementEval.hasProAccess,
+                            onRequirePro = { activeModal = PreviewModal.ProPurchase },
+                            followSystemDark = prefs.followSystemDark,
+                            onToggleFollowSystemDark = { viewModel.setFollowSystemDark(it) },
                         )
 
                         SettingsSubRoute.SOUNDS_HUB -> SoundsHubView(
                             strings = strings,
-                            onOpenSoundPicker = { activeModal = PreviewModal.SoundPicker(null, "Dew") },
-                            onOpenRingtonePicker = { activeModal = PreviewModal.RingtonePicker(null, "Sunrise") },
-                            onOpenHapticPicker = { activeModal = PreviewModal.HapticPicker(null, "Double Tap") },
-                            onBack = { subRoute = SettingsSubRoute.NONE },
+                            onBack = {
+                                viewModel.stopAudioHaptics()
+                                subRoute = SettingsSubRoute.NONE
+                            },
+                            language = language,
+                            hasProAccess = entitlementEval.hasProAccess,
+                            importedTones = importedTones,
+                            importedRingtones = importedRingtones,
+                            onPreviewSoundAsync = { name, isRing, cb ->
+                                viewModel.previewSoundAsync(name, isRingtone = isRing, onResult = cb)
+                            },
+                            onPreviewHapticAsync = { name, cb ->
+                                viewModel.previewHapticAsync(HapticPatternSpec.fromDisplayName(name), onResult = cb)
+                            },
+                            onStopPreview = { viewModel.stopAudioHaptics() },
+                            onImportCustomTone = {
+                                pendingSafImportIsRingtone = false
+                                pendingSafTargetId = null
+                                runCatching { safAudioLauncher.launch(arrayOf("audio/*")) }
+                            },
+                            onImportCustomRingtone = {
+                                pendingSafImportIsRingtone = true
+                                pendingSafTargetId = null
+                                runCatching { safAudioLauncher.launch(arrayOf("audio/*")) }
+                            },
+                            onRequirePro = { activeModal = PreviewModal.ProPurchase },
                         )
 
                         SettingsSubRoute.WIDGETS -> WidgetsPreviewView(
@@ -313,12 +617,22 @@ private fun QuietieAppShell(
                                 val pinned = QuietieMiniWidgetProvider.requestPinMiniWidget(context)
                                 if (!pinned) activeModal = PreviewModal.WidgetManualFallback
                             },
+                            onRequestPinClassicWidget = {
+                                val pinned = com.example.poc.platform.QuietieClassicWidgetProvider.requestPinClassicWidget(context)
+                                if (!pinned) activeModal = PreviewModal.WidgetManualFallback
+                            },
+                            onRequestPinProfilesWidget = {
+                                val pinned = com.example.poc.platform.QuietieProfilesWidgetProvider.requestPinProfilesWidget(context)
+                                if (!pinned) activeModal = PreviewModal.WidgetManualFallback
+                            },
+                            language = language,
                         )
 
                         SettingsSubRoute.WIDGET_CONFIG -> WidgetConfigureView(
                             profiles = profiles,
                             onSave = { subRoute = SettingsSubRoute.WIDGETS },
                             onBack = { subRoute = SettingsSubRoute.WIDGETS },
+                            language = language,
                         )
 
                         SettingsSubRoute.HEALTH_CHECK -> HealthCheckView(
@@ -331,21 +645,26 @@ private fun QuietieAppShell(
                             capabilities = capabilityItems,
                             liveStatusNote = liveState.lastStatusNote,
                             onRefreshProbe = { viewModel.refreshProbes() },
-                            onOpenDndSettings = {
-                                runCatching {
-                                    context.startActivity(viewModel.coordinator.dndAdapter.openPolicyAccessSettingsIntent())
-                                }
-                            },
+                            onOpenDndSettings = { launchManagedPermission(ManagedPermission.DND_CORE) },
                             onPinMiniWidget = {
                                 val pinned = QuietieMiniWidgetProvider.requestPinMiniWidget(context)
                                 if (!pinned) activeModal = PreviewModal.WidgetManualFallback
                             },
-                            onOpenContactPickerTest = {
-                                runCatching { contactPickerLauncher.launch(null) }
-                            },
+                            onOpenContactPickerTest = { launchPhoneContactPicker() },
                             onPlaySoundTest = { viewModel.previewSound("Dew", isRingtone = false) },
                             onPlayHapticTest = { pattern -> viewModel.previewHaptic(pattern) },
                             onStopAudioHaptics = { viewModel.stopAudioHaptics() },
+                            permissionGateReport = permissionGateReport,
+                            oemFamily = viewModel.oemFamily,
+                            functionalCheckResult = functionalCheckResult,
+                            onRunSafeDndCheck = { viewModel.runSafeDndCheck() },
+                            onRepairDndRule = { repairDndRuleInApp(activateQuietAfterRepair = false) },
+                            supportsDirectRuleSettings = supportsDirectRuleSettings,
+                            onOpenQuietieZenRuleSettings = { launchQuietieZenRuleSettings() },
+                            onReconnectListener = { viewModel.reconnectNotificationListener() },
+                            onRunListenerSelfTest = { triggerListenerSelfTest() },
+                            onRequestCallScreeningRole = { launchCallScreeningRoleRequest() },
+                            onOpenUsageAccess = { activeModal = PreviewModal.UsageAccess },
                         )
 
                         SettingsSubRoute.RECENT_ACTIVITY -> RecentActivityView(
@@ -422,12 +741,27 @@ private fun QuietieAppShell(
                                         activeModal = PreviewModal.QuickDndAccess
                                     }
                                 },
-                                onSelectSegment = { segment = it },
-                                onOpenQuickQuiet = { activeModal = PreviewModal.QuickQuiet(expanded = false) },
+                                onSelectSegment = {
+                                    if (segment != it) {
+                                        viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                                        segment = it
+                                    }
+                                },
+                                onOpenQuickQuiet = {
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                                    activeModal = PreviewModal.QuickQuiet(expanded = false)
+                                },
                                 onOpenHealthCheck = { subRoute = SettingsSubRoute.HEALTH_CHECK },
-                                onOpenAddApps = { activeModal = PreviewModal.AddApps },
-                                onOpenAddPeople = { activeModal = PreviewModal.AddPeople },
+                                onOpenAddApps = {
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                                    activeModal = PreviewModal.AddApps
+                                },
+                                onOpenAddPeople = {
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                                    activeModal = PreviewModal.AddPeople
+                                },
                                 onInlineUpdateAppBehavior = { appId, behavior ->
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
                                     viewModel.updateAppBehavior(appId, behavior)
                                     if (behavior == AlertBehavior.RING && !prefs.soundGuidanceShown) {
                                         viewModel.markSoundGuidanceShown()
@@ -436,12 +770,42 @@ private fun QuietieAppShell(
                                     }
                                 },
                                 onInlineUpdatePersonBehavior = { personId, behavior ->
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
                                     viewModel.updatePersonBehavior(personId, behavior)
                                 },
-                                onSelectApp = { activeModal = PreviewModal.AppDetail(it.id) },
-                                onSelectPerson = { activeModal = PreviewModal.ContactDetail(it.id) },
+                                onSelectApp = {
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                                    activeModal = PreviewModal.AppDetail(it.id)
+                                },
+                                onSelectPerson = {
+                                    viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                                    activeModal = PreviewModal.ContactDetail(it.id)
+                                },
                                 onOpenOtherRules = { activeModal = PreviewModal.OtherRules },
-                                onOpenStageAReview = { activeModal = PreviewModal.StageAReview },
+                                onOpenStageAReview = {
+                                    if (authorTestingAvailable) {
+                                        activeModal = if (prefs.authorModeUnlocked) {
+                                            PreviewModal.AuthorTestingPanel
+                                        } else {
+                                            PreviewModal.AuthorPinGate
+                                        }
+                                    }
+                                },
+                                dndGranted = envSnapshot.dndGranted,
+                                onRequestDndAccess = { activeModal = PreviewModal.QuickDndAccess },
+                                onRepairDndRule = { repairDndRuleInApp(activateQuietAfterRepair = false) },
+                                callScreeningRoleHeld = envSnapshot.callScreeningRoleHeld,
+                                onRequestCallScreeningRole = { launchCallScreeningRoleRequest() },
+                                notificationAccessReady = envSnapshot.listenerEnabledInSettings && envSnapshot.listenerBoundLive,
+                                onRequestNotificationAccess = { activeModal = PreviewModal.NotificationAccess },
+                                appNotificationsEnabled = envSnapshot.appNotificationsEnabled,
+                                onRequestAppNotifications = { requestAppNotificationsPermission() },
+                                permissionGateReport = permissionGateReport,
+                                onboardingPaused = prefs.onboardingPaused && !prefs.onboardingCompleted,
+                                onResumeOnboarding = {
+                                    viewModel.resumeOnboardingFromFirstIncomplete()
+                                    subRoute = SettingsSubRoute.ONBOARDING
+                                },
                             )
 
                             MainTab.PROFILES -> ProfilesTabScreen(
@@ -503,6 +867,10 @@ private fun QuietieAppShell(
                                     }
                                 },
                                 onOpenStageAReview = { activeModal = PreviewModal.StageAReview },
+                                authorTestingAvailable = authorTestingAvailable,
+                                authorModeUnlocked = prefs.authorModeUnlocked,
+                                onOpenAuthorGate = { activeModal = PreviewModal.AuthorPinGate },
+                                onOpenAuthorPanel = { activeModal = PreviewModal.AuthorTestingPanel },
                             )
                         }
                     }
@@ -513,7 +881,12 @@ private fun QuietieAppShell(
                 QuietieFloatingBottomDock(
                     activeTab = activeTab,
                     strings = strings,
-                    onSelect = { activeTab = it },
+                    onSelect = {
+                        if (activeTab != it) {
+                            viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                            activeTab = it
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .widthIn(max = 600.dp),
@@ -552,7 +925,20 @@ private fun QuietieAppShell(
                     },
                     onPreviewBlocked = { activeModal = PreviewModal.RuleRestricted(app.name) },
                     onTogglePin = { viewModel.toggleAppPin(app.id) },
-                    onRemove = { viewModel.removeApp(app.id) },
+                    onRemove = {
+                        val removed = app
+                        viewModel.removeApp(app.id)
+                        coroutineScope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = "${strings.removeAction} ${removed.name}",
+                                actionLabel = strings.undoAction,
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.restoreRemovedApp(removed)
+                            }
+                        }
+                    },
                     onDismiss = { activeModal = null },
                 )
             } else {
@@ -563,9 +949,7 @@ private fun QuietieAppShell(
         PreviewModal.AddPeople -> AddPeopleSheet(
             existingIds = people.map { it.id }.toSet(),
             onAddSelected = { added -> viewModel.addPeople(added) },
-            onLaunchSystemContactPicker = {
-                runCatching { contactPickerLauncher.launch(null) }
-            },
+            onLaunchSystemContactPicker = { launchPhoneContactPicker() },
             onDismiss = { activeModal = null },
         )
 
@@ -576,12 +960,30 @@ private fun QuietieAppShell(
                     person = person,
                     strings = strings,
                     onToggleVip = { viewModel.togglePersonVip(person.id) },
+                    onToggleOverrideSound = { viewModel.togglePersonOverrideSound(person.id) },
+                    onUpdatePriorityLevel = { level -> viewModel.updatePersonPriorityLevel(person.id, level) },
+                    onPriorityTick = { viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK) },
                     onUpdateBehavior = { b -> viewModel.updatePersonBehavior(person.id, b) },
                     onOpenRingtonePicker = { activeModal = PreviewModal.RingtonePicker(person.id, person.ringtoneName) },
                     onOpenPersonalChannels = { activeModal = PreviewModal.PersonalChannels(person.name) },
                     onPreviewConflict = { activeModal = PreviewModal.Conflict("WhatsApp", person.name) },
-                    onRemove = { viewModel.removePerson(person.id) },
+                    onRemove = {
+                        val removed = person
+                        viewModel.removePerson(person.id)
+                        coroutineScope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = "${strings.removeAction} ${removed.name}",
+                                actionLabel = strings.undoAction,
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.restoreRemovedPerson(removed)
+                            }
+                        }
+                    },
                     onDismiss = { activeModal = null },
+                    callScreeningRoleHeld = envSnapshot.callScreeningRoleHeld,
+                    onRequestCallScreeningRole = { launchCallScreeningRoleRequest() },
                 )
             } else {
                 activeModal = null
@@ -650,15 +1052,27 @@ private fun QuietieAppShell(
         )
 
         is PreviewModal.SoundPicker -> AudioHapticPickerSheet(
-            title = "Notification sound",
+            title = when (language) {
+                QuietieLanguage.ZH_CN -> "通知提示音"
+                QuietieLanguage.ZH_TW -> "通知提示音"
+                QuietieLanguage.EN -> "Notification sound"
+            },
             items = QuietiePreviewFixtures.notificationTones,
             extraImportedItems = importedTones,
             initialSelection = modal.current,
-            proImportLabel = "Choose your own sound",
+            proImportLabel = when (language) {
+                QuietieLanguage.ZH_CN -> "从手机导入自定义提示音"
+                QuietieLanguage.ZH_TW -> "從手機匯入自訂提示音"
+                QuietieLanguage.EN -> "Choose your own sound"
+            },
             duplicateLookup = { tone ->
                 apps.filter { it.id != modal.targetAppId && it.soundName == tone }.map { it.name }
             },
             onPreviewItem = { chosen -> viewModel.previewSound(chosen, isRingtone = false) },
+            onPreviewAsync = { chosen, cb -> viewModel.previewSoundAsync(chosen, isRingtone = false, onResult = cb) },
+            onStopPreview = { viewModel.stopAudioHaptics() },
+            hasProAccess = entitlementEval.hasProAccess,
+            onRequirePro = { activeModal = PreviewModal.ProPurchase },
             onImportCustomAudio = {
                 pendingSafImportIsRingtone = false
                 pendingSafTargetId = modal.targetAppId
@@ -672,15 +1086,28 @@ private fun QuietieAppShell(
                 viewModel.stopAudioHaptics()
                 activeModal = null
             },
+            language = language,
         )
 
         is PreviewModal.RingtonePicker -> AudioHapticPickerSheet(
-            title = "Call ringtone",
+            title = when (language) {
+                QuietieLanguage.ZH_CN -> "来电铃声"
+                QuietieLanguage.ZH_TW -> "來電鈴聲"
+                QuietieLanguage.EN -> "Call ringtone"
+            },
             items = QuietiePreviewFixtures.ringtones,
             extraImportedItems = importedRingtones,
             initialSelection = modal.current,
-            proImportLabel = "Choose your own ringtone",
+            proImportLabel = when (language) {
+                QuietieLanguage.ZH_CN -> "从手机导入自定义铃声"
+                QuietieLanguage.ZH_TW -> "從手機匯入自訂鈴聲"
+                QuietieLanguage.EN -> "Choose your own ringtone"
+            },
             onPreviewItem = { chosen -> viewModel.previewSound(chosen, isRingtone = true) },
+            onPreviewAsync = { chosen, cb -> viewModel.previewSoundAsync(chosen, isRingtone = true, onResult = cb) },
+            onStopPreview = { viewModel.stopAudioHaptics() },
+            hasProAccess = entitlementEval.hasProAccess,
+            onRequirePro = { activeModal = PreviewModal.ProPurchase },
             onImportCustomAudio = {
                 pendingSafImportIsRingtone = true
                 pendingSafTargetId = modal.targetPersonId
@@ -694,17 +1121,28 @@ private fun QuietieAppShell(
                 viewModel.stopAudioHaptics()
                 activeModal = null
             },
+            language = language,
         )
 
         is PreviewModal.HapticPicker -> AudioHapticPickerSheet(
-            title = "Vibration pattern",
+            title = when (language) {
+                QuietieLanguage.ZH_CN -> "震动模式"
+                QuietieLanguage.ZH_TW -> "震動模式"
+                QuietieLanguage.EN -> "Vibration pattern"
+            },
             items = QuietiePreviewFixtures.haptics,
             initialSelection = modal.current,
-            proImportLabel = "Custom pattern",
+            proImportLabel = "",
             showPreviewToggle = false,
             onPreviewItem = { chosen ->
                 viewModel.previewHaptic(HapticPatternSpec.fromDisplayName(chosen))
             },
+            onPreviewAsync = { chosen, cb ->
+                viewModel.previewHapticAsync(HapticPatternSpec.fromDisplayName(chosen), onResult = cb)
+            },
+            onStopPreview = { viewModel.stopAudioHaptics() },
+            hasProAccess = entitlementEval.hasProAccess,
+            onRequirePro = { activeModal = PreviewModal.ProPurchase },
             onSelectDone = { chosen ->
                 viewModel.stopAudioHaptics()
                 modal.targetAppId?.let { id -> viewModel.updateAppHaptic(id, chosen) }
@@ -713,6 +1151,7 @@ private fun QuietieAppShell(
                 viewModel.stopAudioHaptics()
                 activeModal = null
             },
+            language = language,
         )
 
         is PreviewModal.ScheduleOverlap -> ScheduleOverlapSheet(
@@ -731,31 +1170,62 @@ private fun QuietieAppShell(
             },
         )
 
-        PreviewModal.QuickDndAccess -> QuickDndAccessSheet(
+        PreviewModal.QuickDndAccess -> DndPermissionGateSheet(
             actionSummary = pendingDndAction?.label ?: "Quiet mode",
-            onOpenDndSettings = {
-                runCatching {
-                    context.startActivity(viewModel.coordinator.dndAdapter.openPolicyAccessSettingsIntent())
-                }
+            dndRecord = permissionGateReport.record(ManagedPermission.DND_CORE),
+            oemFamily = viewModel.oemFamily,
+            functionalCheckResult = functionalCheckResult,
+            onOpenDndSettings = { launchManagedPermission(ManagedPermission.DND_CORE) },
+            onOpenRuleSettings = { launchQuietieZenRuleSettings() },
+            onRunSafeDndCheck = { viewModel.runSafeDndCheck() },
+            onRepairDndRule = {
+                repairDndRuleInApp(activateQuietAfterRepair = pendingDndAction != null)
             },
+            supportsDirectRuleSettings = supportsDirectRuleSettings,
+            strings = strings,
             onDismiss = {
                 viewModel.clearPendingDndAction()
                 activeModal = null
             },
+            onReadyAutoDismissed = {
+                activeModal = null
+                val note = if (liveState.effectiveMode == EffectiveModeState.QUIET) {
+                    "${strings.dndReadyTitle} · ${strings.stateQuiet}"
+                } else {
+                    strings.dndReadyTitle
+                }
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(note)
+                }
+            },
         )
 
-        PreviewModal.NotificationAccess -> NotificationAccessSheet(
-            onOpenSettings = {
-                runCatching { context.startActivity(QuietieNotificationListenerService.openListenerSettingsIntent()) }
+        PreviewModal.PermissionRevoked -> PermissionRevokedSheet(
+            oemFamily = viewModel.oemFamily,
+            onRestoreAccess = {
+                viewModel.dismissRevokedAlert()
+                activeModal = PreviewModal.QuickDndAccess
+                launchManagedPermission(ManagedPermission.DND_CORE)
             },
+            onContinueLimited = {
+                viewModel.dismissRevokedAlert()
+                activeModal = null
+            },
+        )
+
+        PreviewModal.NotificationAccess -> NotificationListenerGateSheet(
+            listenerRecord = permissionGateReport.record(ManagedPermission.NOTIFICATION_LISTENER),
+            oemFamily = viewModel.oemFamily,
+            functionalCheckResult = functionalCheckResult,
+            onOpenDirectSettings = { launchManagedPermission(ManagedPermission.NOTIFICATION_LISTENER) },
+            onReconnectService = { viewModel.reconnectNotificationListener() },
+            onRunSelfTest = { triggerListenerSelfTest() },
             onDismiss = { activeModal = null },
         )
 
         PreviewModal.UsageAccess -> UsageAccessSheet(
             isGranted = envSnapshot.usageAccessGranted,
-            onOpenSettings = {
-                runCatching { context.startActivity(viewModel.coordinator.appsContactsAdapter.openUsageAccessSettingsIntent()) }
-            },
+            onOpenSettings = { launchManagedPermission(ManagedPermission.USAGE_ACCESS) },
             onDismiss = { activeModal = null },
         )
 
@@ -776,6 +1246,36 @@ private fun QuietieAppShell(
                 activeModal = null
             },
             onOpenTrial = { activeModal = PreviewModal.TrialIntro },
+            onDismiss = { activeModal = null },
+            isAuthorTestingAvailable = authorTestingAvailable,
+            isAuthorUnlocked = prefs.authorModeUnlocked,
+            onTriggerAuthorGate = {
+                activeModal = if (prefs.authorModeUnlocked) {
+                    PreviewModal.AuthorTestingPanel
+                } else {
+                    PreviewModal.AuthorPinGate
+                }
+            },
+        )
+
+        PreviewModal.AuthorPinGate -> AuthorPinGateSheet(
+            onVerifyPin = { code -> viewModel.verifyAndUnlockAuthorMode(code) },
+            onSuccess = { activeModal = PreviewModal.AuthorTestingPanel },
+            onDismiss = { activeModal = null },
+        )
+
+        PreviewModal.AuthorTestingPanel -> AuthorTestingPanelSheet(
+            currentMode = entitlement,
+            activeAppsCount = apps.count { !it.pausedByFreeCap },
+            activePeopleCount = people.count { !it.pausedByFreeCap },
+            onSelectFree = { viewModel.authorSwitchToFree() },
+            onSelectTrial = { viewModel.startFreeTrial() },
+            onSelectTrialExpired = {
+                viewModel.authorSimulateTrialExpired()
+                activeModal = PreviewModal.TrialExpiry
+            },
+            onSelectPro = { viewModel.unlockProLifetimeDemo() },
+            onLockAuthorMode = { viewModel.lockAuthorMode() },
             onDismiss = { activeModal = null },
         )
 

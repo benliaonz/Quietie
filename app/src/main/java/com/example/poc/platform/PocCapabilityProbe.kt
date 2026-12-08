@@ -1,7 +1,11 @@
 package com.example.poc.platform
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.example.poc.domain.CapabilityStatus
 import com.example.poc.domain.PocCapabilityItem
 import com.example.poc.domain.VerificationSource
@@ -16,9 +20,11 @@ data class DeviceEnvironmentSnapshot(
     val listenerBoundLive: Boolean,
     val readContactsGranted: Boolean,
     val usageAccessGranted: Boolean,
+    val callScreeningRoleHeld: Boolean,
     val pinWidgetSupported: Boolean,
     val launcherAppCount: Int,
     val hardwareAudioHaptics: AudioHapticHardwareInfo,
+    val appNotificationsEnabled: Boolean = true,
 )
 
 /**
@@ -33,6 +39,13 @@ class PocCapabilityProbe(
 ) {
 
     fun snapshotEnvironment(): DeviceEnvironmentSnapshot {
+        val postGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        val notifEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
         return DeviceEnvironmentSnapshot(
             sdkInt = Build.VERSION.SDK_INT,
             manufacturer = Build.MANUFACTURER.orEmpty().ifBlank { "Unknown" },
@@ -43,9 +56,11 @@ class PocCapabilityProbe(
             listenerBoundLive = QuietieNotificationListenerService.isConnected.value,
             readContactsGranted = appsContactsAdapter.isReadContactsGranted(),
             usageAccessGranted = appsContactsAdapter.isUsageAccessGranted(),
+            callScreeningRoleHeld = appsContactsAdapter.isCallScreeningRoleHeld(),
             pinWidgetSupported = QuietieMiniWidgetProvider.isRequestPinSupported(context),
             launcherAppCount = appsContactsAdapter.queryLauncherApps().size,
             hardwareAudioHaptics = audioHapticAdapter.probeHardware(),
+            appNotificationsEnabled = postGranted && notifEnabled,
         )
     }
 
@@ -96,12 +111,16 @@ class PocCapabilityProbe(
             ),
             PocCapabilityItem(
                 id = "poc_contacts_calls",
-                title = "Contacts, VIP Calls & Custom Ringtone",
-                status = CapabilityStatus.LIMITED,
-                verificationSource = VerificationSource.NOT_TESTED_PHYSICAL_DEVICE,
-                summary = "Zero-permission native picker supported (${if (env.readContactsGranted) "READ_CONTACTS granted" else "READ_CONTACTS not requested"}). DND priority calls rely on Android Starred Contacts. Real cellular call ringtone test requires physical device.",
-                fallbackProposal = "Support ordinary cellular calls + compare-before-restore CUSTOM_RINGTONE where permitted; mark SMS/WhatsApp/WeChat per-sender & per-contact vibration Unavailable.",
-                actionLabel = "Test picker ›",
+                title = "Contacts, Caller Control & Vibrate-Only Calls",
+                status = if (env.callScreeningRoleHeld) CapabilityStatus.SUPPORTED else CapabilityStatus.LIMITED,
+                verificationSource = VerificationSource.DEVICE_PROBE_LIVE,
+                summary = if (env.callScreeningRoleHeld) {
+                    "Call Screening role active · Per-contact Ring, Vibrate-only, and Silent rules apply to incoming calls during Quiet."
+                } else {
+                    "Zero-permission phone contact picker ready. Enable Caller Control (ROLE_CALL_SCREENING) so Vibrate and Silent rules apply to incoming calls."
+                },
+                fallbackProposal = "Without Call Screening role, Android DND only allows starred callers or silences all callers.",
+                actionLabel = if (env.callScreeningRoleHeld) "Active" else "Enable ›",
             ),
             PocCapabilityItem(
                 id = "poc_per_contact_vibration_messaging",

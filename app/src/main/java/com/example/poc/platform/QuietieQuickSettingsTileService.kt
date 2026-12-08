@@ -28,7 +28,7 @@ class QuietieQuickSettingsTileService : TileService() {
         super.onStartListening()
         tileScope.launch {
             val coordinator = QuietiePocCoordinator(applicationContext)
-            val state = coordinator.stateStore.readSnapshot()
+            val state = coordinator.resolveAuthoritativeSurfaceState()
             applyTileState(state)
         }
     }

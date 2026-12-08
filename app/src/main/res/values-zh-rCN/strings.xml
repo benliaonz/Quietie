@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Quietie</string>
+    <string name="poc_notification_listener_label">Quietie 通知监听</string>
+    <string name="poc_qs_tile_label">Quietie</string>
+    <string name="poc_widget_mini_label">Quietie · 1×1 迷你表盘</string>
+    <string name="poc_widget_mini_desc">一键切换正常与安静模式。</string>
+    <string name="poc_widget_classic_label">Quietie · 2×1 经典胶囊</string>
+    <string name="poc_widget_classic_desc">显示当前状态并一键切换安静模式。</string>
+    <string name="poc_widget_profiles_label">Quietie · 4×2 情景面板</string>
+    <string name="poc_widget_profiles_desc">快速切换正常、安静、专注 1h 与快速 30分。</string>
+    <string name="poc_widget_tap_to_switch">轻点切换</string>
+    <string name="poc_state_normal">正常</string>
+    <string name="poc_state_quiet">安静</string>
+    <string name="poc_state_check">检查</string>
+    <string name="poc_state_limited">受限</string>
+</resources>
