@@ -20,7 +20,7 @@
 The current Android workspace contains a **Stage A Interactive Compose Preview** (`app/src/main/java/com/example/MainActivity.kt` + 6 files under `app/src/main/java/com/example/stagea/`) plus the approved **Page 2 / Supplement Page 1 Q Logo** vector/adaptive icon assets (`docs/stage_a/quietie_logo.svg`, `ic_quietie_logo.xml`, adaptive mipmap PNGs), local `Inter` typography (`res/font/inter.ttf`), and 4 initial theme schemes (`Color.kt`, `Theme.kt`, `Type.kt`).
 
 - **Zero Stage B/C native OS services** exist yet (`AutomaticZenRule`, `NotificationListenerService`, `AppWidgetProvider`/Glance, `TileService`, `AlarmManager`, `ContactsContract`, `UsageStatsManager`, `Play Billing`, `Room`).
-- **Template Gradle & Manifest hygiene** (`minSdk = 24` vs required `minSdk = 26`, unused commented/template Firebase/Secrets plugin references in `app/build.gradle.kts`) is intentionally untouched until Stage B approval.
+- **Template Gradle & Manifest hygiene** (`minSdk = 24` vs earlier Stage A proposal `minSdk = 26`, unused commented/template Firebase/Secrets plugin references in `app/build.gradle.kts`) was recorded here as the historical Stage A baseline. **Current repository baseline**: `minSdk = 35` (Android 15+), `compileSdk = 36`, `targetSdk = 36` (see `ANDROID_15_PLUS_COMPATIBILITY.md`).
 - **Original Audio Assets** (12 notification tones, 8 ringtones, 8 haptic waveforms) are **not yet produced** (`Not tested` / audio creation pending separate approval).
 
 ### 1.2 Coverage Tally (All 55 Matrix Rows from Addendum Section 2)

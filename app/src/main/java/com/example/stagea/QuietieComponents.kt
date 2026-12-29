@@ -92,10 +92,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -104,13 +109,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.asImageBitmap
 import com.example.R
+import com.example.poc.platform.ContactAvatarStore
 import com.example.ui.theme.LocalQuietieColors
 import com.example.ui.theme.PebblePillVariant
+import com.example.ui.theme.QuietieMonoFontFamily
 import com.example.ui.theme.QuietieThemeMode
 import com.example.ui.theme.ZenSunCoreDeep
 import com.example.ui.theme.ZenSunCoreLight
@@ -138,30 +147,38 @@ fun SubViewHeader(
     title: String,
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
+    showBackButton: Boolean = true,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .padding(vertical = 4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("subview_back_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
+            if (showBackButton) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("subview_back_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = tr("Back", "返回", "返回"),
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Spacer(modifier = Modifier.width(2.dp))
             }
-            Spacer(modifier = Modifier.width(2.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = (-0.15).sp,
+                ),
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.90f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -225,7 +242,7 @@ fun QuietieCheckbox(
         if (checked) {
             Icon(
                 imageVector = Icons.Outlined.Check,
-                contentDescription = "Selected",
+                contentDescription = tr("Selected", "已选中", "已選中"),
                 tint = extra.primaryButtonBg,
                 modifier = Modifier.size(16.dp),
             )
@@ -270,20 +287,24 @@ fun QuietiePillButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(25.dp),
+        shape = RoundedCornerShape(26.dp),
         color = bg,
         border = border,
         modifier = modifier
-            .defaultMinSize(minHeight = 50.dp)
+            .defaultMinSize(minHeight = 52.dp)
             .let { if (testTag != null) it.testTag(testTag) else it },
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 13.dp),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
         ) {
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium, fontSize = 15.sp),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 15.5.sp,
+                    letterSpacing = 0.1.sp,
+                ),
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -305,8 +326,10 @@ fun QuietieCentralSwitch(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     needsDndAttention: Boolean = false,
+    activeQuickDuration: String? = null,
 ) {
     val extra = LocalQuietieColors.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -318,7 +341,7 @@ fun QuietieCentralSwitch(
         label = "puck_press_scale",
     )
 
-    // Expanding luminous halo ripple whenever the user toggles mode (video 00:01–00:02 & 00:08–00:09)
+    // Expanding luminous halo ripple whenever the user toggles mode
     val haloRipple = remember { Animatable(0f) }
     var hasInitializedState by remember { mutableStateOf(false) }
     LaunchedEffect(state) {
@@ -334,7 +357,7 @@ fun QuietieCentralSwitch(
     }
 
     val showAmberAttention = needsDndAttention
-    val infiniteTransition = rememberInfiniteTransition(label = "amber_ring_pulse")
+    val infiniteTransition = rememberInfiniteTransition(label = "dial_ambient_motion")
     val pulseFactor by infiniteTransition.animateFloat(
         initialValue = 0.78f,
         targetValue = 1.0f,
@@ -343,6 +366,16 @@ fun QuietieCentralSwitch(
             repeatMode = RepeatMode.Reverse,
         ),
         label = "amber_pulse_alpha",
+    )
+    // Slow meditative 4.5s breathing glow for active Quiet precision bezel
+    val quietBreath by infiniteTransition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 0.88f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "quiet_dial_breath",
     )
     val attentionRingAlpha by animateFloatAsState(
         targetValue = if (showAmberAttention) 1f else 0f,
@@ -363,8 +396,8 @@ fun QuietieCentralSwitch(
     val ambientGlowAlpha by animateFloatAsState(
         targetValue = when {
             showAmberAttention -> 0.40f
-            state == PreviewEffectiveState.NORMAL -> 0.36f
-            state == PreviewEffectiveState.QUIET || state == PreviewEffectiveState.ACTIVATING -> 0.28f
+            state == PreviewEffectiveState.NORMAL -> 0.34f
+            state == PreviewEffectiveState.QUIET || state == PreviewEffectiveState.ACTIVATING -> 0.30f
             else -> 0.22f
         },
         animationSpec = tween(durationMillis = 420),
@@ -405,15 +438,19 @@ fun QuietieCentralSwitch(
         PreviewEffectiveState.CHECK -> strings.checkSub
     }
 
+    val isQuietActive = state == PreviewEffectiveState.QUIET || state == PreviewEffectiveState.ACTIVATING
+    val tickBaseColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+    val arcAccent = extra.brandSage
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
     ) {
-        // Outer recessed ceramic dish (174.dp compact balance) with animated sun / sage / amber attention halo
+        // Outer recessed ceramic dish (184.dp) with 60 precision horological micro-ticks & luminous arc
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(174.dp)
+                .size(184.dp)
                 .recessedDish(
                     cornerRadius = null,
                     ambientGlowColor = ambientGlowColor,
@@ -424,11 +461,87 @@ fun QuietieCentralSwitch(
                     attentionRingAlpha = attentionRingAlpha * pulseFactor,
                 ),
         ) {
-            // Floating 142.dp chamfered warm porcelain hero puck
+            // 60 hairline horological watch-dial ticks + softly glowing progress/breathing arc
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val maxR = size.minDimension / 2f
+                val outerTickR = maxR * 0.905f
+                val minorInnerR = maxR * 0.855f
+                val majorInnerR = maxR * 0.822f
+
+                for (i in 0 until 60) {
+                    val isCardinal = i % 5 == 0
+                    val angleRad = (i * 6.0 - 90.0) * PI / 180.0
+                    val dx = cos(angleRad).toFloat()
+                    val dy = sin(angleRad).toFloat()
+                    val innerR = if (isCardinal) majorInnerR else minorInnerR
+                    val alpha = when {
+                        isQuietActive && isCardinal -> if (isDark) 0.34f else 0.32f
+                        isQuietActive -> if (isDark) 0.16f else 0.16f
+                        isCardinal -> if (isDark) 0.22f else 0.22f
+                        else -> if (isDark) 0.10f else 0.10f
+                    }
+                    drawLine(
+                        color = tickBaseColor.copy(alpha = alpha),
+                        start = Offset(cx + dx * innerR, cy + dy * innerR),
+                        end = Offset(cx + dx * outerTickR, cy + dy * outerTickR),
+                        strokeWidth = if (isCardinal) 1.25.dp.toPx() else 0.85.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                // Luminous precision arc along the watch bezel when Quiet is active
+                if (isQuietActive && !showAmberAttention) {
+                    val arcR = maxR * 0.915f
+                    val arcTopLeft = Offset(cx - arcR, cy - arcR)
+                    val arcSize = Size(arcR * 2f, arcR * 2f)
+                    val sweep = if (activeQuickDuration != null) 215f else 195f
+                    val secondaryArc = extra.dialSecondaryGlow ?: arcAccent
+                    // Soft outer glow stroke (dual-tone neon bloom when secondary glow is active)
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(
+                                arcAccent.copy(alpha = 0.24f * quietBreath),
+                                arcAccent.copy(alpha = 0.28f * quietBreath),
+                                secondaryArc.copy(alpha = 0.28f * quietBreath),
+                                secondaryArc.copy(alpha = 0.20f * quietBreath),
+                            ),
+                            center = Offset(cx, cy),
+                        ),
+                        startAngle = -88f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    // Crisp luminous inner filament
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(
+                                arcAccent.copy(alpha = 0.22f),
+                                arcAccent.copy(alpha = 0.95f * quietBreath),
+                                secondaryArc.copy(alpha = 0.96f),
+                                secondaryArc.copy(alpha = 0.28f),
+                            ),
+                            center = Offset(cx, cy),
+                        ),
+                        startAngle = -88f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+            }
+
+            // Floating 134.dp chamfered warm porcelain / smoked ceramic hero puck
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(142.dp)
+                    .size(134.dp)
                     .scale(scale)
                     .ceramicPuck(
                         cornerRadius = null,
@@ -455,30 +568,30 @@ fun QuietieCentralSwitch(
                     label = "hero_symbol_morph",
                 ) { target ->
                     when (target) {
-                        PreviewEffectiveState.NORMAL -> RadiantGoldenSunIcon(modifier = Modifier.size(72.dp))
+                        PreviewEffectiveState.NORMAL -> RadiantGoldenSunIcon(modifier = Modifier.size(68.dp))
                         PreviewEffectiveState.QUIET -> Icon(
                             imageVector = Icons.Filled.DarkMode,
                             contentDescription = null,
                             tint = extra.switchMoonTint,
-                            modifier = Modifier.size(52.dp),
+                            modifier = Modifier.size(48.dp),
                         )
                         PreviewEffectiveState.ACTIVATING -> Icon(
                             imageVector = Icons.Outlined.Sync,
                             contentDescription = null,
                             tint = extra.switchMoonTint,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(42.dp),
                         )
                         PreviewEffectiveState.LIMITED -> Icon(
                             imageVector = Icons.Outlined.Info,
                             contentDescription = null,
                             tint = extra.warningText,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(42.dp),
                         )
                         PreviewEffectiveState.CHECK -> Icon(
                             imageVector = Icons.Outlined.ErrorOutline,
                             contentDescription = null,
                             tint = extra.warningText,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(42.dp),
                         )
                     }
                 }
@@ -496,17 +609,17 @@ fun QuietieCentralSwitch(
             Text(
                 text = currentLabel,
                 style = MaterialTheme.typography.displaySmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 31.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 29.sp,
                     letterSpacing = (-0.5).sp,
                 ),
                 color = MaterialTheme.colorScheme.onBackground,
             )
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = sub,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -573,9 +686,36 @@ private fun RadiantGoldenSunIcon(modifier: Modifier = Modifier) {
 }
 
 /**
- * Circular portrait avatar for My People rows & Contact Detail sheet,
- * rendering bundled photorealistic portraits (Emma, Liam, Sophia, Noah) with a crisp
- * green status indicator dot at bottom-right (matching video 00:03–00:06).
+ * 6 curated luxury tonal gradients for contacts without a photo (or when user picks a monogram tone).
+ */
+data class ContactAvatarTone(
+    val key: String,
+    val labelEn: String,
+    val labelZhCn: String,
+    val labelZhTw: String,
+    val topColor: Color,
+    val bottomColor: Color,
+    val textColor: Color = Color.White,
+)
+
+object ContactAvatarPalette {
+    val tones: List<ContactAvatarTone> = listOf(
+        ContactAvatarTone("rose", "Rose", "玫瑰", "玫瑰", Color(0xFFD08398), Color(0xFF7D3F54)),
+        ContactAvatarTone("sage", "Sage", "青雾", "青霧", Color(0xFF8EAB92), Color(0xFF4B6851)),
+        ContactAvatarTone("amber", "Amber", "琥珀", "琥珀", Color(0xFFDBA459), Color(0xFF8F5C24)),
+        ContactAvatarTone("lilac", "Lilac", "星芋", "星芋", Color(0xFFA991D4), Color(0xFF5D4987)),
+        ContactAvatarTone("slate", "Slate", "蓝灰", "藍灰", Color(0xFF7E9DB5), Color(0xFF3E5970)),
+        ContactAvatarTone("terracotta", "Clay", "陶土", "陶土", Color(0xFFCE846B), Color(0xFF7F4735)),
+    )
+
+    fun resolve(key: String?): ContactAvatarTone? = tones.firstOrNull { it.key == key }
+}
+
+/**
+ * Circular portrait avatar for My People rows, Contact Detail sheet, and Avatar Studio:
+ * 1. Renders locally persisted real Contact Photo or Android Photo Picker photo (`person.avatarPath`)
+ * 2. Falls back to bundled demo portraits for fixture IDs when no custom tone is chosen
+ * 3. Renders a curated two-stop gradient monogram badge (`person.avatarTintKey` or theme-matched tint)
  */
 @Composable
 fun ContactAvatar(
@@ -585,51 +725,100 @@ fun ContactAvatar(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalQuietieColors.current
-    val avatarRes = remember(person.id, person.name) {
-        when (person.id.lowercase()) {
-            "emma" -> R.drawable.img_avatar_emma_1796589876551
-            "liam" -> R.drawable.img_avatar_liam_1796589878450
-            "sophia" -> R.drawable.img_avatar_sophia_1796589877621
-            "noah" -> R.drawable.img_avatar_noah_1796589878621
-            else -> when (person.name.lowercase()) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
+    val ringColor = if (isDark) {
+        extra.brandSage.copy(alpha = 0.65f)
+    } else {
+        Color.White.copy(alpha = 0.88f)
+    }
+
+    val localBitmap = remember(person.avatarPath) {
+        ContactAvatarStore.loadCachedBitmap(person.avatarPath)
+    }
+    val bundledAvatarRes = remember(person.id, person.name, person.avatarTintKey) {
+        if (person.avatarTintKey != null) {
+            null
+        } else {
+            when (person.id.lowercase()) {
                 "emma" -> R.drawable.img_avatar_emma_1796589876551
                 "liam" -> R.drawable.img_avatar_liam_1796589878450
                 "sophia" -> R.drawable.img_avatar_sophia_1796589877621
                 "noah" -> R.drawable.img_avatar_noah_1796589878621
-                else -> null
+                else -> when (person.name.lowercase()) {
+                    "emma" -> R.drawable.img_avatar_emma_1796589876551
+                    "liam" -> R.drawable.img_avatar_liam_1796589878450
+                    "sophia" -> R.drawable.img_avatar_sophia_1796589877621
+                    "noah" -> R.drawable.img_avatar_noah_1796589878621
+                    else -> null
+                }
             }
         }
     }
+    val monogramTone = remember(person.avatarTintKey) {
+        ContactAvatarPalette.resolve(person.avatarTintKey)
+    }
 
     Box(modifier = modifier.size(size)) {
-        if (avatarRes != null) {
-            Image(
-                painter = painterResource(id = avatarRes),
-                contentDescription = person.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
-            )
-        } else {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(extra.pebbleRingBg),
-            ) {
-                Text(
-                    text = person.initial,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                    color = extra.pebbleRingText,
+        when {
+            localBitmap != null -> {
+                Image(
+                    bitmap = localBitmap.asImageBitmap(),
+                    contentDescription = person.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .border(1.35.dp, ringColor, CircleShape),
                 )
+            }
+
+            bundledAvatarRes != null -> {
+                Image(
+                    painter = painterResource(id = bundledAvatarRes),
+                    contentDescription = person.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .border(1.25.dp, ringColor, CircleShape),
+                )
+            }
+
+            else -> {
+                val bgBrush = if (monogramTone != null) {
+                    Brush.linearGradient(listOf(monogramTone.topColor, monogramTone.bottomColor))
+                } else {
+                    Brush.linearGradient(
+                        listOf(
+                            extra.pebbleRingBg,
+                            extra.pebbleRingBg.copy(alpha = if (isDark) 0.72f else 0.85f),
+                        ),
+                    )
+                }
+                val initialColor = monogramTone?.textColor ?: extra.pebbleRingText
+                val fontSp = (size.value * 0.40f).coerceIn(15f, 34f).sp
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(bgBrush)
+                        .border(1.dp, ringColor.copy(alpha = 0.55f), CircleShape),
+                ) {
+                    Text(
+                        text = person.initial.ifBlank { person.name.firstOrNull()?.uppercase() ?: "?" },
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = fontSp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = initialColor,
+                    )
+                }
             }
         }
 
         if (showStatusDot) {
-            val dotSize = (size * 0.27f).coerceIn(10.dp, 18.dp)
+            val dotSize = (size * 0.26f).coerceIn(10.dp, 16.dp)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -654,7 +843,11 @@ fun RecessedSegmentedBar(
     onSelectSegment: (HomeSegment) -> Unit,
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
+    appsCount: Int? = null,
+    peopleCount: Int? = null,
 ) {
+    val extra = LocalQuietieColors.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
     val addInteraction = remember { MutableInteractionSource() }
     val addPressed by addInteraction.collectIsPressedAsState()
     val addScale by animateFloatAsState(
@@ -667,11 +860,11 @@ fun RecessedSegmentedBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
-            .recessedDish(cornerRadius = 25.dp)
+            .height(48.dp)
+            .recessedDish(cornerRadius = 24.dp)
             .padding(4.dp),
     ) {
-        // Sliding porcelain thumb inside the 2-tab area
+        // Sliding porcelain/smoked-glass thumb inside the 2-tab area
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -687,85 +880,51 @@ fun RecessedSegmentedBar(
                 label = "segment_thumb_slide",
             )
 
-            // Gliding elevated porcelain thumb
+            // Gliding elevated ceramic/smoked thumb
             Box(
                 modifier = Modifier
                     .offset(x = thumbOffset)
                     .width(halfWidth)
                     .fillMaxHeight()
-                    .ceramicPuck(cornerRadius = 21.dp),
+                    .ceramicPuck(cornerRadius = 20.dp),
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(21.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab,
-                        ) { onSelectSegment(HomeSegment.APPS) }
-                        .semantics { selected = segment == HomeSegment.APPS }
-                        .testTag("segment_my_apps"),
-                ) {
-                    Text(
-                        text = appsLabel,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = if (segment == HomeSegment.APPS) FontWeight.Medium else FontWeight.Normal,
-                            fontSize = 15.sp,
-                        ),
-                        color = if (segment == HomeSegment.APPS) {
-                            MaterialTheme.colorScheme.onBackground
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(21.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab,
-                        ) { onSelectSegment(HomeSegment.PEOPLE) }
-                        .semantics { selected = segment == HomeSegment.PEOPLE }
-                        .testTag("segment_my_people"),
-                ) {
-                    Text(
-                        text = peopleLabel,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = if (segment == HomeSegment.PEOPLE) FontWeight.Medium else FontWeight.Normal,
-                            fontSize = 15.sp,
-                        ),
-                        color = if (segment == HomeSegment.PEOPLE) {
-                            MaterialTheme.colorScheme.onBackground
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                SegmentTabPill(
+                    label = appsLabel,
+                    count = appsCount,
+                    selected = segment == HomeSegment.APPS,
+                    isDark = isDark,
+                    accent = extra.brandSage,
+                    onClick = { onSelectSegment(HomeSegment.APPS) },
+                    testTag = "segment_my_apps",
+                    modifier = Modifier.weight(1f),
+                )
+                SegmentTabPill(
+                    label = peopleLabel,
+                    count = peopleCount,
+                    selected = segment == HomeSegment.PEOPLE,
+                    isDark = isDark,
+                    accent = extra.brandSage,
+                    onClick = { onSelectSegment(HomeSegment.PEOPLE) },
+                    testTag = "segment_my_people",
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // Nested circular `+` porcelain puck inside the right edge of the track
+        // Nested circular `+` puck inside the right edge of the track
+        val addContentDescription = if (segment == HomeSegment.APPS) {
+            tr("Add apps", "添加应用", "新增應用")
+        } else {
+            tr("Add people", "添加联系人", "新增聯絡人")
+        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(42.dp)
+                .size(40.dp)
                 .scale(addScale)
                 .ceramicPuck(cornerRadius = null, pressed = addPressed)
                 .clickable(
@@ -773,27 +932,99 @@ fun RecessedSegmentedBar(
                     indication = null,
                     onClick = onAddClick,
                 )
-                .semantics {
-                    contentDescription = if (segment == HomeSegment.APPS) "Add apps" else "Add people"
-                }
+                .semantics { contentDescription = addContentDescription }
                 .testTag("add_item_button"),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Add,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(19.dp),
             )
         }
     }
 }
 
+@Composable
+private fun SegmentTabPill(
+    label: String,
+    count: Int?,
+    selected: Boolean,
+    isDark: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .semantics { this.selected = selected }
+            .padding(horizontal = 8.dp)
+            .testTag(testTag),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 14.sp,
+            ),
+            color = if (selected) {
+                MaterialTheme.colorScheme.onBackground
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (count != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) {
+                            accent.copy(alpha = if (isDark) 0.28f else 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.16f else 0.14f)
+                        },
+                    )
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = QuietieMonoFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
 /**
- * Tactile Soft-Pebble Rule Pill with crisp spring press response (`00:08`):
- * - RING: Muted sage pebble (`Ring · Dew`)
- * - VIBRATE: Elevated warm porcelain white pebble (`Vibrate`)
- * - SILENT: Muted warm stone pebble (`Silent`)
- * - DEFAULT: Clean borderless text (`Default`)
+ * Flagship Uniform Rule Pill (`108.dp × 34.dp` strict fixed dimensions across ALL 4 states):
+ * Pure, clean typography 100% mathematically centered horizontally & vertically inside every pill,
+ * with a serene smoked-glass / porcelain tonal ladder from Ring → Vibrate → Silent → Default.
  */
 @Composable
 fun TactileRulePebble(
@@ -806,58 +1037,19 @@ fun TactileRulePebble(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalQuietieColors.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 520f),
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
         label = "pebble_press_scale",
     )
 
-    if (behavior == AlertBehavior.DEFAULT) {
-        Box(
-            contentAlignment = Alignment.CenterEnd,
-            modifier = modifier
-                .scale(pressScale)
-                .defaultMinSize(minWidth = 76.dp, minHeight = 40.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onCycleBehavior,
-                )
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .semantics { contentDescription = "$itemName, ${strings.behaviorDefault}" }
-                .testTag("pebble_${itemName.lowercase()}_default"),
-        ) {
-            Text(
-                text = strings.behaviorDefault,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 15.sp,
-                ),
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (muted) 0.55f else 0.9f),
-            )
-        }
-        return
-    }
-
-    val variant = when (behavior) {
-        AlertBehavior.RING -> PebblePillVariant.RING
-        AlertBehavior.VIBRATE -> PebblePillVariant.VIBRATE
-        AlertBehavior.SILENT -> PebblePillVariant.SILENT
-        AlertBehavior.DEFAULT -> PebblePillVariant.QUICK_QUIET
-    }
-    val textColor = when (behavior) {
-        AlertBehavior.RING -> extra.pebbleRingText
-        AlertBehavior.VIBRATE -> extra.pebbleVibrateText
-        AlertBehavior.SILENT -> extra.pebbleSilentText
-        AlertBehavior.DEFAULT -> MaterialTheme.colorScheme.onBackground
-    }.copy(alpha = if (muted) 0.65f else 1f)
-
+    val lang = LocalQuietieLanguage.current
     val label = when (behavior) {
         AlertBehavior.RING -> if (!soundName.isNullOrBlank() && soundName != "System Default") {
-            "${strings.behaviorRing} · $soundName"
+            "${strings.behaviorRing} · ${QuietieLocalization.soundName(soundName, lang)}"
         } else {
             strings.behaviorRing
         }
@@ -866,36 +1058,77 @@ fun TactileRulePebble(
         AlertBehavior.DEFAULT -> strings.behaviorDefault
     }
 
-    Box(
-        contentAlignment = Alignment.Center,
+    val pillFill = when (behavior) {
+        AlertBehavior.RING -> extra.pebbleRingBg.copy(alpha = if (muted) 0.55f else 1f)
+        AlertBehavior.VIBRATE -> if (isDark) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (muted) 0.45f else 0.80f)
+        } else {
+            extra.pebbleVibrateBg.copy(alpha = if (muted) 0.60f else 0.95f)
+        }
+        AlertBehavior.SILENT -> if (isDark) {
+            MaterialTheme.colorScheme.background.copy(alpha = if (muted) 0.45f else 0.72f)
+        } else {
+            extra.pebbleSilentBg.copy(alpha = if (muted) 0.55f else 0.90f)
+        }
+        AlertBehavior.DEFAULT -> if (isDark) {
+            Color.White.copy(alpha = 0.03f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.50f)
+        }
+    }
+
+    val pillBorder = when (behavior) {
+        AlertBehavior.RING -> extra.brandSage.copy(alpha = if (isDark) 0.55f else 0.34f)
+        AlertBehavior.VIBRATE -> if (isDark) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.34f)
+        AlertBehavior.SILENT -> if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+        AlertBehavior.DEFAULT -> MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.32f else 0.30f)
+    }
+
+    val textColor = when (behavior) {
+        AlertBehavior.RING -> extra.pebbleRingText
+        AlertBehavior.VIBRATE -> if (isDark) MaterialTheme.colorScheme.onSurface else extra.pebbleVibrateText
+        AlertBehavior.SILENT -> extra.pebbleSilentText
+        AlertBehavior.DEFAULT -> MaterialTheme.colorScheme.onSurfaceVariant
+    }.copy(alpha = if (muted) 0.60f else 1f)
+
+    Surface(
+        onClick = onCycleBehavior,
+        interactionSource = interactionSource,
+        shape = CircleShape,
+        color = pillFill,
+        border = BorderStroke(1.dp, pillBorder),
         modifier = modifier
             .scale(pressScale)
-            .defaultMinSize(minWidth = 96.dp, minHeight = 36.dp)
-            .tactilePebblePill(variant = variant, muted = muted)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onCycleBehavior,
-            )
-            .padding(horizontal = 16.dp, vertical = 7.dp)
+            .width(108.dp)
+            .height(34.dp)
             .semantics { contentDescription = "$itemName, $label" }
             .testTag("pebble_${itemName.lowercase()}_${behavior.name.lowercase()}"),
     ) {
-        AnimatedContent(
-            targetState = label,
-            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
-            label = "pebble_label_anim",
-        ) { currentText ->
-            Text(
-                text = currentText,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp,
-                ),
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+        ) {
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+                contentAlignment = Alignment.Center,
+                label = "pebble_label_anim",
+            ) { currentText ->
+                Text(
+                    text = currentText,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (behavior == AlertBehavior.RING) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 12.5.sp,
+                    ),
+                    color = textColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -1069,9 +1302,9 @@ fun InlineAlertSegmentedControl(
 ) {
     val extra = LocalQuietieColors.current
     val options = listOf(
-        Triple(AlertBehavior.RING, Icons.Outlined.NotificationsActive, "Ring"),
-        Triple(AlertBehavior.VIBRATE, Icons.Outlined.Vibration, "Vibrate"),
-        Triple(AlertBehavior.SILENT, Icons.Outlined.NotificationsOff, "Silent"),
+        Triple(AlertBehavior.RING, Icons.Outlined.NotificationsActive, tr("Ring", "响铃", "響鈴")),
+        Triple(AlertBehavior.VIBRATE, Icons.Outlined.Vibration, tr("Vibrate", "震动", "震動")),
+        Triple(AlertBehavior.SILENT, Icons.Outlined.NotificationsOff, tr("Silent", "静音", "靜音")),
     )
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1107,9 +1340,9 @@ fun InlineAlertSegmentedControl(
 }
 
 /**
- * Floating Frosted Bottom Dock matching the attached Warm Porcelain Final Render:
- * Compact 4-tab navigation (`Home / Profiles / Schedule / Settings`, 48dp touch targets)
- * inside a floating frosted porcelain capsule (`28.dp` radius) with a subtle `4.dp` active dot indicator.
+ * Flagship Floating Liquid Smoked-Glass Bottom Dock:
+ * Smooth spring-sliding active pill capsule gliding horizontally across all 4 tabs
+ * (`Home / Profiles / Schedule / Settings`) with subtle luminous accent rim & 48dp targets.
  */
 @Composable
 fun QuietieFloatingBottomDock(
@@ -1120,6 +1353,15 @@ fun QuietieFloatingBottomDock(
 ) {
     val extra = LocalQuietieColors.current
     val bgColor = MaterialTheme.colorScheme.background
+    val isDark = bgColor.luminance() < 0.35f
+    val items = listOf(
+        Triple(MainTab.HOME, strings.tabHome, Icons.Filled.Home to Icons.Outlined.Home),
+        Triple(MainTab.PROFILES, strings.tabProfiles, Icons.Filled.Person to Icons.Outlined.PersonOutline),
+        Triple(MainTab.SCHEDULE, strings.tabSchedule, Icons.Filled.CalendarToday to Icons.Outlined.CalendarToday),
+        Triple(MainTab.SETTINGS, strings.tabSettings, Icons.Filled.Settings to Icons.Outlined.Settings),
+    )
+    val activeIndex = items.indexOfFirst { it.first == activeTab }.coerceAtLeast(0)
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -1128,66 +1370,92 @@ fun QuietieFloatingBottomDock(
                 Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        bgColor.copy(alpha = 0.86f),
-                        bgColor,
+                        bgColor.copy(alpha = 0.84f),
+                        bgColor.copy(alpha = 0.98f),
                         bgColor,
                     ),
                 ),
             )
             .navigationBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp),
     ) {
-        Row(
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(62.dp)
                 .frostedPorcelainCard(cornerRadius = 31.dp)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 8.dp, vertical = 7.dp),
         ) {
-            val items = listOf(
-                Triple(MainTab.HOME, strings.tabHome, Icons.Outlined.Home),
-                Triple(MainTab.PROFILES, strings.tabProfiles, Icons.Outlined.PersonOutline),
-                Triple(MainTab.SCHEDULE, strings.tabSchedule, Icons.Outlined.CalendarToday),
-                Triple(MainTab.SETTINGS, strings.tabSettings, Icons.Outlined.Settings),
+            val slotWidth = maxWidth / items.size
+            val indicatorOffset by animateDpAsState(
+                targetValue = slotWidth * activeIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = 420f,
+                ),
+                label = "dock_active_pill_slide",
             )
-            items.forEach { (tab, label, icon) ->
-                val isSelected = tab == activeTab
-                val tint = if (isSelected) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable(role = Role.Tab) { onSelect(tab) }
-                        .semantics {
-                            selected = isSelected
-                            contentDescription = label
-                        }
-                        .testTag("nav_${tab.name.lowercase()}"),
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+
+            // Spring-sliding luminous liquid-glass active capsule
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset + 4.dp)
+                    .width((slotWidth - 8.dp).coerceAtLeast(44.dp))
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                extra.brandSage.copy(alpha = if (isDark) 0.32f else 0.24f),
+                                extra.brandSage.copy(alpha = if (isDark) 0.14f else 0.12f),
+                            ),
+                        ),
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = extra.brandSage.copy(alpha = if (isDark) 0.42f else 0.28f),
+                        shape = CircleShape,
+                    ),
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items.forEach { (tab, label, iconPair) ->
+                    val isSelected = tab == activeTab
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            if (isDark) extra.dockActiveDot else extra.primaryButtonBg
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        },
+                        animationSpec = tween(220),
+                        label = "dock_icon_tint",
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                            ) { onSelect(tab) }
+                            .semantics {
+                                selected = isSelected
+                                contentDescription = label
+                            }
+                            .testTag("nav_${tab.name.lowercase()}"),
                     ) {
                         Icon(
-                            imageVector = icon,
+                            imageVector = if (isSelected) iconPair.first else iconPair.second,
                             contentDescription = null,
                             tint = tint,
-                            modifier = Modifier.size(23.dp),
-                        )
-                        Spacer(modifier = Modifier.height(5.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) extra.dockActiveDot else Color.Transparent),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -1236,20 +1504,25 @@ fun StageAReviewSheet(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Warm Porcelain & Minimal Monogram Stage A review controls. Inspect Light/Dark themes, all 5 Home states, Onboarding (ON-01..06), Widgets, and BI-03 without cluttering the app.",
+                text = language.tr(
+                    "Design preview controls. Inspect themes, Home states, onboarding, and billing flows.",
+                    "设计预览调试面板，用于快速查看全部主题、首页状态、新手引导与订阅弹窗流程。",
+                    "設計預覽除錯面板，用於快速檢視全部主題、首頁狀態、新手引導與訂閱彈窗流程。",
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = language.tr("Theme", "外观主题", "外觀主題"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val themes = listOf(
-                        QuietieThemeMode.ZEN to "Zen Light",
-                        QuietieThemeMode.MIDNIGHT to "Midnight Dark",
-                        QuietieThemeMode.SOFT_UI to "Soft UI",
-                        QuietieThemeMode.ZEN_DARK to "Basic Dark",
-                    )
+                    val themes = QuietieThemeMode.entries.map { mode ->
+                        mode to QuietieLocalization.themeName(mode, language)
+                    }
                     items(themes) { (mode, label) ->
                         ReviewChip(
                             label = label,
@@ -1262,7 +1535,7 @@ fun StageAReviewSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Language", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(strings.language, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuietieLanguage.entries.forEach { lang ->
                         ReviewChip(
@@ -1276,7 +1549,11 @@ fun StageAReviewSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Home Switch State (HM-01..04)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = language.tr("Home Switch State", "首页开关状态预览", "首頁開關狀態預覽"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val states = listOf(
                         PreviewEffectiveState.QUIET to strings.stateQuiet,
@@ -1297,7 +1574,11 @@ fun StageAReviewSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Stage A Preview Flows", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = language.tr("Preview Flows", "界面流程预览", "介面流程預覽"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 QuietieCard(
                     cornerRadius = 16.dp,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -1308,7 +1589,10 @@ fun StageAReviewSheet(
                     modifier = Modifier.fillMaxWidth().testTag("open_onboarding_preview"),
                 ) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Onboarding flow (ON-01..06)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = language.tr("Onboarding flow", "新手引导流程", "新手引導流程"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -1322,7 +1606,10 @@ fun StageAReviewSheet(
                     modifier = Modifier.fillMaxWidth().testTag("open_brand_preview"),
                 ) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Approved Q Logo & Swatches", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = language.tr("Brand Logo & Swatches", "品牌 Q 标识与色板", "品牌 Q 標誌與色板"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -1332,14 +1619,12 @@ fun StageAReviewSheet(
                     onClick = onCycleEntitlement,
                     modifier = Modifier.fillMaxWidth().testTag("cycle_tier_preview"),
                 ) {
-                    val tierLabel = when (entitlement) {
-                        EntitlementPreviewMode.FREE -> "Free"
-                        EntitlementPreviewMode.TRIAL_ACTIVE -> "14d Trial"
-                        EntitlementPreviewMode.TRIAL_EXPIRED -> "Trial Expired"
-                        EntitlementPreviewMode.PRO_OWNED -> "Pro Unlocked"
-                    }
+                    val tierLabel = QuietieLocalization.entitlementName(entitlement, language)
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Entitlement tier", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = language.tr("Entitlement tier", "当前权益档位", "目前權益檔位"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         Text(tierLabel, style = MaterialTheme.typography.labelLarge, color = extra.primaryButtonBg)
                     }
                 }
@@ -1353,7 +1638,10 @@ fun StageAReviewSheet(
                     modifier = Modifier.fillMaxWidth().testTag("open_bi03_preview"),
                 ) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Trial expiry cap flow (BI-03)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = language.tr("Trial expiry cap flow", "试用结束选留规则流程", "試用結束選留規則流程"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

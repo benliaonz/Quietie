@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.widget.RemoteViews
+import com.example.ui.theme.QuietieThemeMode
 import java.util.Locale
 
 internal data class WidgetCopy(
@@ -25,13 +26,22 @@ internal data class WidgetCopy(
 )
 
 /**
- * Fast synchronous locale cache + localized copy + live pin preview helper for Quietie's Obsidian Dial widgets.
+ * Fast synchronous locale & theme cache + localized copy + live pin preview helper
+ * for Quietie's theme-synced home screen widgets.
  */
 object QuietieWidgetLocale {
     private const val PREFS_NAME = "quietie_widget_locale_cache"
     private const val KEY_LANG = "language_code"
+    private const val KEY_THEME = "theme_mode_name"
+
+    @Volatile
+    private var cachedLang: String? = null
+
+    @Volatile
+    private var cachedTheme: String? = null
 
     fun saveLanguageCode(context: Context, languageCode: String) {
+        cachedLang = languageCode
         runCatching {
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -41,13 +51,46 @@ object QuietieWidgetLocale {
         }
     }
 
+    fun saveThemeModeName(context: Context, themeModeName: String) {
+        cachedTheme = themeModeName
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_THEME, themeModeName)
+                .apply()
+        }
+    }
+
+    fun resolveThemeMode(context: Context): QuietieThemeMode {
+        val mem = cachedTheme
+        if (!mem.isNullOrBlank()) {
+            runCatching { return QuietieThemeMode.valueOf(mem) }
+        }
+        val stored = runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_THEME, null)
+        }.getOrNull()
+        if (!stored.isNullOrBlank()) {
+            cachedTheme = stored
+            runCatching { return QuietieThemeMode.valueOf(stored) }
+        }
+        return QuietieThemeMode.ZEN
+    }
+
     fun resolveLanguageCode(context: Context): String {
+        val mem = cachedLang
+        if (!mem.isNullOrBlank()) return mem
         val stored = runCatching {
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_LANG, null)
         }.getOrNull()
-        if (!stored.isNullOrBlank()) return stored
+        if (!stored.isNullOrBlank()) {
+            cachedLang = stored
+            return stored
+        }
         val locale = Locale.getDefault()
         return when {
             locale.language.equals("zh", ignoreCase = true) &&

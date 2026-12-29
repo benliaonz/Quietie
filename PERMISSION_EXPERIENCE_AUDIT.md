@@ -5,7 +5,7 @@
 **Product**: Quietie (*"Quiet on your terms."*, `quietie.com`)  
 **Package / App ID**: `applicationId = "com.aistudio.quietie.vnkxpw"`, `namespace = "com.example"`  
 **Audit Date**: 7 December 2026  
-**Implementation Status**: Phase 1 Audit Only — No source code modified pending Phase 2 Design Approval.
+**Implementation Status**: Historical Phase 1 Audit Snapshot (Superseded). The findings below reflect the pre-V1.2 baseline (`minSdk = 24`); **`minSdk = 35` (Android 15+)** is now enforced in `app/build.gradle.kts` (`compileSdk = 36`, `targetSdk = 36`). See `ANDROID_15_PLUS_COMPATIBILITY.md` and `PERMISSION_TEST_REPORT.md` for the current state.
 
 ---
 

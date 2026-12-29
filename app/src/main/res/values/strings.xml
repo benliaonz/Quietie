@@ -13,4 +13,7 @@
     <string name="poc_state_quiet">Quiet</string>
     <string name="poc_state_check">Check</string>
     <string name="poc_state_limited">Limited</string>
+    <!-- Live HTTPS Privacy Policy URL and public support email -->
+    <string name="privacy_policy_url" translatable="false">https://quietie.app/privacy</string>
+    <string name="support_email" translatable="false">onhdltd@gmail.com</string>
 </resources>

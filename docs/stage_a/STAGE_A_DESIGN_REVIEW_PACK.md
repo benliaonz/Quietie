@@ -216,7 +216,7 @@ Every ID from Supplement V1.1 and Addendum Section 2 is mapped below with its ex
    - This cloud build environment has **no physical Android devices and no agent-accessible ADB/emulator screenshot runner**; real-device POC testing (Stage B) and multi-OEM verification (Stage D, including OPPO ColorOS) will require testing the exported APK on physical hardware.
    - The live interactive Compose preview is rendered in the user's **AI Studio Preview tab**.
 4. **Deferred Engineering Cleanup (Held Until Stage B Approval)**:
-   - Bumping `minSdk` from `24` to `26` (per Master Prompt Technical Baseline: Android 8.0+ / API 26+).
+   - *(Historical Stage A note — superseded)* Initially proposed bumping `minSdk` from `24` to `26` (Android 8.0+ / API 26+). **Active repository baseline is now `minSdk = 35` (Android 15+)**, `compileSdk = 36`, `targetSdk = 36` (see `ANDROID_15_PLUS_COMPATIBILITY.md`).
    - Removing unused template dependencies/plugins (Firebase BOM, Google Services plugin, Secrets plugin) so the production APK remains lean and strictly local-first (with Google Play Billing as the sole approved network dependency).
 
 ---

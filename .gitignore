@@ -15,4 +15,14 @@
 .cxx
 local.properties
 .env
+.env.*
+!.env.example
+node_modules/
 debug.keystore
+*.jks
+*.keystore
+*.apk
+*.aab
+.build-outputs/
+public/assets/aistudio/
+

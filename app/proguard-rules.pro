@@ -12,10 +12,30 @@
 #   public *;
 #}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep line numbers for crash stack traces while hiding source filenames.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Room database implementations and entity/DAO metadata.
+-keep class * extends androidx.room.RoomDatabase
+-dontwarn androidx.room.paging.**
+-keepclassmembers class * {
+    @androidx.room.Insert *;
+    @androidx.room.Update *;
+    @androidx.room.Delete *;
+    @androidx.room.Query *;
+}
+
+# Keep Android entry points declared in AndroidManifest.xml.
+-keep public class com.example.MainActivity
+-keep public class com.example.poc.platform.QuietieNotificationListenerService
+-keep public class com.example.poc.platform.QuietieCallScreeningService
+-keep public class com.example.poc.platform.QuietieQuickSettingsTileService
+-keep public class com.example.poc.platform.QuietieMiniWidgetProvider
+-keep public class com.example.poc.platform.QuietieClassicWidgetProvider
+-keep public class com.example.poc.platform.QuietieProfilesWidgetProvider
+-keep public class com.example.poc.platform.QuietieBootAndScheduleReceiver
+
+# Keep Kotlin coroutines metadata safely.
+-dontwarn kotlinx.coroutines.**
+

@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
@@ -18,10 +17,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * 4x2 Multi-Profile Home-Screen Widget (Obsidian Dial Deck) synced to QuietieStateStore and Room Profiles.
- *
- * - Top row: Sculpted mode medallion + active mode title + 1-tap Quick 30m pill.
- * - Bottom row: 3 sculpted mode cards (Normal / Quiet / Custom Profile or 1h Quiet).
+ * 4x2 Multi-Profile Home-Screen Widget synced to QuietieStateStore, Room Profiles, and
+ * active QuietieThemeMode via pure native XML drawable resources (zero Bitmap IPC, zero
+ * setColorFilter reflection).
  */
 class QuietieProfilesWidgetProvider : AppWidgetProvider() {
 
@@ -32,10 +30,11 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
                 val coordinator = QuietiePocCoordinator(context)
                 val prefs = coordinator.stateStore.readPreferences()
                 QuietieWidgetLocale.saveLanguageCode(context, prefs.languageCode)
+                QuietieWidgetLocale.saveThemeModeName(context, prefs.themeModeName)
                 val state = coordinator.resolveAuthoritativeSurfaceState()
                 val customProfile = coordinator.db.profileDao().getAllOnce().firstOrNull { !it.isBuiltIn }
                 val views = buildRemoteViews(context, state, customProfile?.id, customProfile?.name)
-                appWidgetIds.forEach { appWidgetManager.updateAppWidget(it, views) }
+                appWidgetIds.forEach { runCatching { appWidgetManager.updateAppWidget(it, views) } }
             } finally {
                 pendingResult.finish()
             }
@@ -123,10 +122,12 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
         ) {
             val mgr = AppWidgetManager.getInstance(context) ?: return
             val provider = ComponentName(context, QuietieProfilesWidgetProvider::class.java)
-            val ids = runCatching { mgr.getAppWidgetIds(provider) }.getOrDefault(IntArray(0))
-            if (ids.isEmpty()) return
             val views = buildRemoteViews(context, state, customProfileId, customProfileName)
-            ids.forEach { mgr.updateAppWidget(it, views) }
+            val ids = runCatching { mgr.getAppWidgetIds(provider) }.getOrDefault(IntArray(0))
+            if (ids.isNotEmpty()) {
+                runCatching { mgr.updateAppWidget(ids, views) }
+            }
+            runCatching { mgr.updateAppWidget(provider, views) }
         }
 
         fun buildRemoteViews(
@@ -137,6 +138,9 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_quietie_profiles)
             val copy = QuietieWidgetLocale.copyFor(context)
+            val themeMode = QuietieWidgetLocale.resolveThemeMode(context)
+            val spec = QuietieWidgetThemeRenderer.specFor(themeMode)
+            val res = QuietieWidgetDrawableCatalog.drawablesFor(themeMode)
 
             val isQuiet = state.effectiveMode == EffectiveModeState.QUIET
             val isCheck = state.effectiveMode == EffectiveModeState.CHECK || state.effectiveMode == EffectiveModeState.LIMITED
@@ -144,37 +148,42 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
             // Shell + Header Medallion + Header Title
             when {
                 isQuiet -> {
-                    views.setInt(R.id.widget_profiles_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_card_quiet)
-                    views.setInt(R.id.widget_profiles_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_quiet_subtle)
-                    views.setImageViewResource(R.id.widget_profiles_header_icon, R.drawable.ic_widget_moon)
-                    val headerTitle = if (state.activeProfileId == "quiet" || state.activeProfileName.equals("Quiet", ignoreCase = true)) {
+                    views.setInt(R.id.widget_profiles_root, "setBackgroundResource", res.deckQuietBg)
+                    views.setInt(R.id.widget_profiles_medallion, "setBackgroundResource", res.medSubtleBg)
+                    views.setImageViewResource(R.id.widget_profiles_header_icon, res.iconMoon)
+                    val isDefaultProfile = state.activeProfileId.isBlank() ||
+                        state.activeProfileId == "quiet" ||
+                        state.activeProfileId == "normal" ||
+                        state.activeProfileName.equals("Quiet", ignoreCase = true) ||
+                        state.activeProfileName.equals("Normal", ignoreCase = true)
+                    val headerTitle = if (isDefaultProfile) {
                         copy.quietModeTitle
                     } else {
                         state.activeProfileName.ifBlank { copy.quietModeTitle }
                     }
                     views.setTextViewText(R.id.widget_profiles_header, headerTitle)
-                    views.setTextColor(R.id.widget_profiles_header, Color.parseColor("#F4F6F3"))
+                    views.setTextColor(R.id.widget_profiles_header, spec.textPrimary)
                 }
                 isCheck -> {
-                    views.setInt(R.id.widget_profiles_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_card_check)
-                    views.setInt(R.id.widget_profiles_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_check)
-                    views.setImageViewResource(R.id.widget_profiles_header_icon, R.drawable.ic_widget_check)
+                    views.setInt(R.id.widget_profiles_root, "setBackgroundResource", res.deckCheckBg)
+                    views.setInt(R.id.widget_profiles_medallion, "setBackgroundResource", res.medCheckBg)
+                    views.setImageViewResource(R.id.widget_profiles_header_icon, res.iconCheck)
                     views.setTextViewText(
                         R.id.widget_profiles_header,
                         if (state.effectiveMode == EffectiveModeState.LIMITED) copy.limitedModeTitle else copy.checkModeTitle,
                     )
-                    views.setTextColor(R.id.widget_profiles_header, Color.parseColor("#F5D19B"))
+                    views.setTextColor(R.id.widget_profiles_header, spec.textCheck)
                 }
                 else -> {
-                    views.setInt(R.id.widget_profiles_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_card_normal)
-                    views.setInt(R.id.widget_profiles_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_normal)
-                    views.setImageViewResource(R.id.widget_profiles_header_icon, R.drawable.ic_widget_sun)
+                    views.setInt(R.id.widget_profiles_root, "setBackgroundResource", res.deckNormalBg)
+                    views.setInt(R.id.widget_profiles_medallion, "setBackgroundResource", res.medNormalBg)
+                    views.setImageViewResource(R.id.widget_profiles_header_icon, res.iconSun)
                     views.setTextViewText(R.id.widget_profiles_header, copy.normalModeTitle)
-                    views.setTextColor(R.id.widget_profiles_header, Color.parseColor("#EFF2EE"))
+                    views.setTextColor(R.id.widget_profiles_header, spec.textPrimary)
                 }
             }
 
-            // Top-right Quick 30m pill (shows active duration if timed Quick Quiet is running)
+            // Top-right Quick 30m pill
             val activeDuration = if (isQuiet && !state.manualOverrideDurationLabel.isNullOrBlank()) {
                 state.manualOverrideDurationLabel
             } else {
@@ -182,6 +191,7 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
             }
             val chipIs30mActive = activeDuration == "30m" || activeDuration == "30 min"
             val chipIs1hActive = activeDuration == "1h" || activeDuration == "1 hr" || activeDuration == "60m"
+            val chipActive = activeDuration != null
             views.setTextViewText(
                 R.id.widget_btn_quick_30m,
                 if (activeDuration != null) "$activeDuration · ${copy.quietShort}" else copy.quick30mChip,
@@ -189,11 +199,11 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
             views.setInt(
                 R.id.widget_btn_quick_30m,
                 "setBackgroundResource",
-                if (activeDuration != null) R.drawable.bg_widget_quick_chip_active else R.drawable.bg_widget_quick_chip_idle,
+                if (chipActive) res.chipActiveBg else res.chipIdleBg,
             )
             views.setTextColor(
                 R.id.widget_btn_quick_30m,
-                if (activeDuration != null) Color.parseColor("#D8ECD5") else Color.parseColor("#C8D2C9"),
+                if (chipActive) spec.chipActiveText else spec.chipIdleText,
             )
             views.setOnClickPendingIntent(
                 R.id.widget_btn_quick_30m,
@@ -211,27 +221,45 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
             styleModeCard(
                 views = views,
                 containerId = R.id.widget_btn_normal,
+                iconId = R.id.widget_icon_normal,
                 labelId = R.id.widget_label_normal,
                 text = copy.normalShort,
                 active = normalActive,
-                activeDrawable = R.drawable.bg_widget_mode_btn_normal_active,
+                activeBg = res.cardNormalActiveBg,
+                idleBg = res.cardIdleBg,
+                activeIcon = res.iconSunOutlineActive,
+                idleIcon = res.iconSunOutlineIdle,
+                activeTextColor = spec.cardNormalActiveText,
+                idleTextColor = spec.cardIdleText,
             )
             styleModeCard(
                 views = views,
                 containerId = R.id.widget_btn_quiet,
+                iconId = R.id.widget_icon_quiet,
                 labelId = R.id.widget_label_quiet,
                 text = copy.quietShort,
                 active = quietActive,
-                activeDrawable = R.drawable.bg_widget_mode_btn_active,
+                activeBg = res.cardActiveBg,
+                idleBg = res.cardIdleBg,
+                activeIcon = res.iconMoonOutlineActive,
+                idleIcon = res.iconMoonOutlineIdle,
+                activeTextColor = spec.cardActiveText,
+                idleTextColor = spec.cardIdleText,
             )
             val thirdLabel = customProfileName ?: copy.quick1hBtn
             styleModeCard(
                 views = views,
                 containerId = R.id.widget_btn_custom,
+                iconId = R.id.widget_icon_custom,
                 labelId = R.id.widget_label_custom,
                 text = thirdLabel,
                 active = customActive,
-                activeDrawable = R.drawable.bg_widget_mode_btn_active,
+                activeBg = res.cardActiveBg,
+                idleBg = res.cardIdleBg,
+                activeIcon = res.iconSparklesActive,
+                idleIcon = res.iconSparklesIdle,
+                activeTextColor = spec.cardActiveText,
+                idleTextColor = spec.cardIdleText,
             )
 
             views.setOnClickPendingIntent(
@@ -259,20 +287,30 @@ class QuietieProfilesWidgetProvider : AppWidgetProvider() {
         private fun styleModeCard(
             views: RemoteViews,
             containerId: Int,
+            iconId: Int,
             labelId: Int,
             text: String,
             active: Boolean,
-            activeDrawable: Int,
+            activeBg: Int,
+            idleBg: Int,
+            activeIcon: Int,
+            idleIcon: Int,
+            activeTextColor: Int,
+            idleTextColor: Int,
         ) {
             views.setTextViewText(labelId, text)
             views.setInt(
                 containerId,
                 "setBackgroundResource",
-                if (active) activeDrawable else R.drawable.bg_widget_mode_btn_inactive,
+                if (active) activeBg else idleBg,
+            )
+            views.setImageViewResource(
+                iconId,
+                if (active) activeIcon else idleIcon,
             )
             views.setTextColor(
                 labelId,
-                if (active) Color.parseColor("#F5F8F4") else Color.parseColor("#B8C1BA"),
+                if (active) activeTextColor else idleTextColor,
             )
         }
 

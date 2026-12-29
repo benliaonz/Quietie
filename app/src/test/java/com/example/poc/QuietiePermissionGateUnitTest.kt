@@ -244,7 +244,7 @@ class QuietiePermissionGateUnitTest {
     fun onboardingStagesTraverseCleanlyAcrossAllSixStages() {
         var stage = OnboardingStage.WELCOME
         val visited = mutableListOf(stage)
-        repeat(6) {
+        repeat(7) {
             stage = stage.nextStage()
             visited += stage
         }
@@ -254,6 +254,7 @@ class QuietiePermissionGateUnitTest {
                 OnboardingStage.ENABLE_CORE_DND,
                 OnboardingStage.MY_APPS,
                 OnboardingStage.MY_PEOPLE,
+                OnboardingStage.ENABLE_CALL_CONTROL,
                 OnboardingStage.VERIFY_AND_FINISH,
                 OnboardingStage.ADD_QUIET_BUTTON,
                 OnboardingStage.COMPLETED,
@@ -261,5 +262,6 @@ class QuietiePermissionGateUnitTest {
             visited,
         )
         assertEquals(OnboardingStage.VERIFY_AND_FINISH, OnboardingStage.ADD_QUIET_BUTTON.previousStage())
+        assertEquals(OnboardingStage.MY_PEOPLE, OnboardingStage.ENABLE_CALL_CONTROL.previousStage())
     }
 }

@@ -67,12 +67,25 @@ class QuietieCallScreeningService : CallScreeningService() {
         }.getOrDefault(emptyList())
 
         val matched = activeContacts.firstOrNull { contact ->
-            phoneNumbersMatch(incomingRaw, contact.phoneNumber)
+            phoneNumbersMatch(incomingRaw, contact.phoneNumber) ||
+                (contact.secondaryPhoneNumber.isNotBlank() && phoneNumbersMatch(incomingRaw, contact.secondaryPhoneNumber))
         }
 
         if (matched != null) {
             val behavior = runCatching { AlertBehavior.valueOf(matched.behaviorName) }
                 .getOrDefault(AlertBehavior.DEFAULT)
+
+            val repeatBreakthrough = matched.repeatCallerBreakthrough &&
+                (behavior == AlertBehavior.SILENT || behavior == AlertBehavior.VIBRATE || (behavior == AlertBehavior.DEFAULT && !matched.isVip)) &&
+                RepeatCallerBreakthroughTracker.peekIsRepeatWithinWindow(matched.contactId)
+
+            if (repeatBreakthrough) {
+                logCallDecision(db, matched.displayName, "Repeat Call", "2nd call within 3 min broke through Quiet mode.")
+                return CallResponse.Builder()
+                    .setDisallowCall(false)
+                    .setSilenceCall(false)
+                    .build()
+            }
 
             return when (behavior) {
                 AlertBehavior.VIBRATE -> {

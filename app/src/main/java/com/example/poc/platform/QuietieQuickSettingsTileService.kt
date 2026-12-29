@@ -69,30 +69,37 @@ class QuietieQuickSettingsTileService : TileService() {
 
     private fun applyTileState(state: QuietieLiveState) {
         val tile = qsTile ?: return
+        val copy = QuietieWidgetLocale.copyFor(applicationContext)
+        val lang = runCatching {
+            com.example.stagea.QuietieLanguage.valueOf(QuietieWidgetLocale.resolveLanguageCode(applicationContext))
+        }.getOrDefault(com.example.stagea.QuietieLanguage.EN)
         tile.label = "Quietie"
         when (state.effectiveMode) {
             EffectiveModeState.QUIET -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = state.manualOverrideDurationLabel ?: "Quiet"
+                    val dur = state.manualOverrideDurationLabel?.let {
+                        com.example.stagea.QuietieLocalization.durationLabel(it, lang)
+                    }
+                    tile.subtitle = dur ?: copy.quietShort
                 }
             }
             EffectiveModeState.CHECK -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Check"
+                    tile.subtitle = copy.checkShort
                 }
             }
             EffectiveModeState.LIMITED -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Limited"
+                    tile.subtitle = copy.limitedShort
                 }
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Normal"
+                    tile.subtitle = copy.normalShort
                 }
             }
         }

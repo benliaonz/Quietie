@@ -9,4 +9,5 @@
     <exclude domain="database" path="quietie_poc.db" />
     <exclude domain="database" path="quietie_poc.db-wal" />
     <exclude domain="database" path="quietie_poc.db-shm" />
+    <exclude domain="file" path="datastore/quietie_poc_state.preferences_pb" />
 </full-backup-content>

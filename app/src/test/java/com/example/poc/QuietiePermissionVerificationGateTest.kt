@@ -329,7 +329,7 @@ class QuietiePermissionVerificationGateTest {
     fun onboardingStagesTraverseCleanlyAcrossAllSixStages() {
         var stage = OnboardingStage.WELCOME
         val visited = mutableListOf(stage)
-        repeat(6) {
+        repeat(7) {
             stage = stage.nextStage()
             visited += stage
         }
@@ -339,6 +339,7 @@ class QuietiePermissionVerificationGateTest {
                 OnboardingStage.ENABLE_CORE_DND,
                 OnboardingStage.MY_APPS,
                 OnboardingStage.MY_PEOPLE,
+                OnboardingStage.ENABLE_CALL_CONTROL,
                 OnboardingStage.VERIFY_AND_FINISH,
                 OnboardingStage.ADD_QUIET_BUTTON,
                 OnboardingStage.COMPLETED,
@@ -346,6 +347,7 @@ class QuietiePermissionVerificationGateTest {
             visited,
         )
         assertEquals(OnboardingStage.VERIFY_AND_FINISH, OnboardingStage.ADD_QUIET_BUTTON.previousStage())
+        assertEquals(OnboardingStage.MY_PEOPLE, OnboardingStage.ENABLE_CALL_CONTROL.previousStage())
     }
 
     @Test
@@ -701,6 +703,99 @@ class QuietiePermissionVerificationGateTest {
         )
         assertTrue(overrideSoundContact.shouldPlay)
         assertTrue(overrideSoundContact.useAlarmUsage)
+
+        // Legacy/poisoned unverified preQuiet=Silent/0% (e.g. captured while ColorOS DND was already active)
+        // must self-heal and still play explicit app RING rules (e.g. WeChat Ring · Glass) via USAGE_ALARM.
+        val unverifiedPoisonedSilent = adapter.resolveQuietRuleToneRouting(
+            AudioHapticHardwareInfo(
+                hasVibrator = true,
+                hasAmplitudeControl = true,
+                ringerModeLabel = "Silent",
+                notificationVolumePercent = 0,
+                ringVolumePercent = 0,
+                mediaVolumePercent = 0,
+                alarmVolumePercent = 75,
+            ),
+            quietDndActive = true,
+            preQuietRingerModeLabel = "Silent",
+            preQuietVolumePercent = 0,
+            isIncomingCall = false,
+            preQuietVerifiedOutsideDnd = false,
+        )
+        assertTrue(unverifiedPoisonedSilent.shouldPlay)
+        assertTrue(unverifiedPoisonedSilent.useAlarmUsage)
+    }
+
+    @Test
+    fun preQuietAudioSnapshotPreventsColorOsDndAndRestoreLagPoisoning() {
+        val colorOsZeroHw = AudioHapticHardwareInfo(
+            hasVibrator = true,
+            hasAmplitudeControl = true,
+            ringerModeLabel = "Silent",
+            notificationVolumePercent = 0,
+            ringVolumePercent = 0,
+            mediaVolumePercent = 0,
+            alarmVolumePercent = 75,
+        )
+
+        // 1. System DND already active when Quiet starts -> must NOT poison preQuiet with Silent/0%
+        val alreadyInDnd = com.example.poc.platform.resolvePreQuietAudioSnapshot(
+            current = com.example.poc.data.QuietieLiveState(
+                effectiveMode = EffectiveModeState.NORMAL,
+                lastKnownNormalVolumePercent = 80,
+            ),
+            hw = colorOsZeroHw,
+            systemDndAlreadyActive = true,
+            nowMillis = 100_000L,
+        )
+        assertEquals("Normal", alreadyInDnd.ringerModeLabel)
+        assertEquals(80, alreadyInDnd.volumePercent)
+        assertFalse(alreadyInDnd.verifiedOutsideDnd)
+
+        // 2. Rapid Quiet OFF -> Quiet ON within 5s while ColorOS AudioService still reports Silent/0%
+        val withinRestoreLag = com.example.poc.platform.resolvePreQuietAudioSnapshot(
+            current = com.example.poc.data.QuietieLiveState(
+                effectiveMode = EffectiveModeState.NORMAL,
+                lastKnownNormalVolumePercent = 70,
+                lastQuietDisabledEpochMillis = 98_500L,
+            ),
+            hw = colorOsZeroHw,
+            systemDndAlreadyActive = false,
+            nowMillis = 100_000L,
+        )
+        assertEquals("Normal", withinRestoreLag.ringerModeLabel)
+        assertEquals(70, withinRestoreLag.volumePercent)
+        assertFalse(withinRestoreLag.verifiedOutsideDnd)
+
+        // 3. Genuine hardware Silent outside DND and outside restore-lag window -> verified Silent
+        val genuineHardwareSilent = com.example.poc.platform.resolvePreQuietAudioSnapshot(
+            current = com.example.poc.data.QuietieLiveState(
+                effectiveMode = EffectiveModeState.NORMAL,
+                lastKnownNormalVolumePercent = 70,
+                lastQuietDisabledEpochMillis = 10_000L,
+            ),
+            hw = colorOsZeroHw,
+            systemDndAlreadyActive = false,
+            nowMillis = 100_000L,
+        )
+        assertEquals("Silent", genuineHardwareSilent.ringerModeLabel)
+        assertTrue(genuineHardwareSilent.verifiedOutsideDnd)
+
+        // 4. Existing poisoned unverified Silent/0% in Quiet mode is NOT blindly sticky-preserved
+        val healsStickyPoison = com.example.poc.platform.resolvePreQuietAudioSnapshot(
+            current = com.example.poc.data.QuietieLiveState(
+                effectiveMode = EffectiveModeState.QUIET,
+                preQuietRingerModeLabel = "Silent",
+                preQuietRingVolumePercent = 0,
+                preQuietVerifiedOutsideDnd = false,
+                lastKnownNormalVolumePercent = 85,
+            ),
+            hw = colorOsZeroHw,
+            systemDndAlreadyActive = true,
+            nowMillis = 100_000L,
+        )
+        assertEquals("Normal", healsStickyPoison.ringerModeLabel)
+        assertEquals(85, healsStickyPoison.volumePercent)
     }
 
     @Test
@@ -778,5 +873,82 @@ class QuietiePermissionVerificationGateTest {
         )
         assertNull(unknown)
     }
+
+    @Test
+    fun editedNicknamePreservesSystemNameAndMatchesSecondaryPhoneAndRepeatCaller() {
+        val emilie = com.example.poc.data.ManagedContactEntity(
+            contactId = "c_emilie",
+            displayName = "Emilie",
+            initial = "E",
+            behaviorName = "SILENT",
+            isVip = false,
+            ringtoneName = "Sunrise",
+            hapticLabel = "Double tap",
+            pausedByFreeCap = false,
+            revision = 2,
+            sortOrder = 0,
+            phoneNumber = "021-082-34561",
+            systemContactName = "老婆Emilie",
+            secondaryPhoneNumber = "+64 27 888 1234",
+            relationshipTag = "Partner",
+            personalNote = "Always pick up",
+            repeatCallerBreakthrough = true,
+        )
+
+        // Matches by edited Quietie nickname
+        assertEquals(
+            "c_emilie",
+            com.example.poc.platform.IncomingCallContactMatcher.findMatch(
+                candidates = listOf("Emilie"),
+                contacts = listOf(emilie),
+            )?.contactId,
+        )
+
+        // Still matches by preserved Android system contact name after rename
+        assertEquals(
+            "c_emilie",
+            com.example.poc.platform.IncomingCallContactMatcher.findMatch(
+                candidates = listOf("老婆Emilie"),
+                contacts = listOf(emilie),
+            )?.contactId,
+        )
+
+        // Matches by secondary/backup phone number across local vs E.164 format
+        assertEquals(
+            "c_emilie",
+            com.example.poc.platform.IncomingCallContactMatcher.findMatch(
+                candidates = listOf("027 888 1234"),
+                contacts = listOf(emilie),
+            )?.contactId,
+        )
+
+        // 3-minute Repeat Caller breakthrough window
+        com.example.poc.platform.RepeatCallerBreakthroughTracker.clearForTesting()
+        assertFalse(
+            com.example.poc.platform.RepeatCallerBreakthroughTracker.recordAndCheckBreakthrough(
+                contactId = "c_emilie",
+                nowMillis = 1_000_000L,
+            ),
+        )
+        assertTrue(
+            com.example.poc.platform.RepeatCallerBreakthroughTracker.peekIsRepeatWithinWindow(
+                contactId = "c_emilie",
+                nowMillis = 1_060_000L, // 60s later
+            ),
+        )
+        assertTrue(
+            com.example.poc.platform.RepeatCallerBreakthroughTracker.recordAndCheckBreakthrough(
+                contactId = "c_emilie",
+                nowMillis = 1_060_000L,
+            ),
+        )
+        assertFalse(
+            com.example.poc.platform.RepeatCallerBreakthroughTracker.recordAndCheckBreakthrough(
+                contactId = "c_emilie",
+                nowMillis = 1_300_000L, // 4 min later (> 3 min window)
+            ),
+        )
+    }
 }
+
 

@@ -567,6 +567,7 @@ class AudioHapticPocAdapter(private val context: Context) {
         preQuietVolumePercent: Int? = null,
         isIncomingCall: Boolean = false,
         forceOverrideSound: Boolean = false,
+        preQuietVerifiedOutsideDnd: Boolean = true,
     ): QuietRuleToneRouting {
         val liveTargetPct = maxOf(info.notificationVolumePercent, info.ringVolumePercent)
 
@@ -596,12 +597,20 @@ class AudioHapticPocAdapter(private val context: Context) {
         // On OPPO ColorOS (Android 15+), when Quietie's DND rule is active (PEOPLE_TYPE_NONE / alarms-only),
         // ColorOS reports ringerMode=Silent AND notif=0%, ring=0% for BOTH app notifications (WeChat,
         // WhatsApp, etc.) AND incoming calls — even when the phone was in Normal mode (preQuiet=Normal)
-        // before Quiet started. In Android, RINGER_MODE_NORMAL cannot be muted, so preQuiet=Normal
-        // reliably distinguishes DND-induced zeroing from user-initiated pre-Quiet Silent/Vibrate mode.
+        // before Quiet started.
+        // Additionally, if a preQuiet="Silent" (or null) snapshot was captured while system DND was ALREADY
+        // active or during ColorOS post-disable audio-restore lag (preQuietVerifiedOutsideDnd == false),
+        // treat it as DND-suppressed rather than genuine user hardware mute so explicit Ring rules still sound.
+        val effectivePreQuietRinger = when {
+            quietDndActive && !preQuietVerifiedOutsideDnd &&
+                (preQuietRingerModeLabel == null || preQuietRingerModeLabel == "Silent") -> "Normal"
+            else -> preQuietRingerModeLabel
+        }
+
         val dndSuppressedVolume = quietDndActive &&
             liveTargetPct <= 0 &&
             info.ringerModeLabel == "Silent" &&
-            preQuietRingerModeLabel == "Normal"
+            effectivePreQuietRinger == "Normal"
 
         val targetPct = if (dndSuppressedVolume) {
             (preQuietVolumePercent?.takeIf { it > 0 } ?: 75).coerceAtLeast(60)
@@ -617,17 +626,17 @@ class AudioHapticPocAdapter(private val context: Context) {
         }
         if (info.ringerModeLabel == "Silent") {
             // Cross-OEM Silent disambiguation:
-            // - On Pixel / Samsung, if the user manually muted the phone BEFORE entering Quiet,
-            //   preQuietRingerModeLabel == "Silent" -> respect their manual mute and skip sound.
+            // - On Pixel / Samsung, if the user manually muted the phone BEFORE entering Quiet
+            //   (verified outside DND), effectivePreQuietRinger == "Silent" -> respect manual mute.
             // - On OPPO ColorOS / Xiaomi, activating Quietie's DND flips ringerMode from Normal -> Silent
-            //   -> preQuietRingerModeLabel == "Normal" -> play tone.
+            //   -> effectivePreQuietRinger == "Normal" -> play tone.
             if (!quietDndActive) {
                 return QuietRuleToneRouting(
                     shouldPlay = false,
                     skipReason = "Phone is in hardware Silent mode; tone skipped.",
                 )
             }
-            if (preQuietRingerModeLabel == "Silent") {
+            if (effectivePreQuietRinger == "Silent") {
                 return QuietRuleToneRouting(
                     shouldPlay = false,
                     skipReason = "Phone was already in hardware Silent mode before Quiet started; tone skipped.",
@@ -672,6 +681,7 @@ class AudioHapticPocAdapter(private val context: Context) {
         customUriString: String? = null,
         preQuietRingerModeLabel: String? = null,
         preQuietVolumePercent: Int? = null,
+        preQuietVerifiedOutsideDnd: Boolean = true,
     ): PlaybackPreviewResult {
         stopAudioOnly()
         val info = probeHardware()
@@ -681,8 +691,9 @@ class AudioHapticPocAdapter(private val context: Context) {
             preQuietRingerModeLabel = preQuietRingerModeLabel,
             preQuietVolumePercent = preQuietVolumePercent,
             isIncomingCall = false,
+            preQuietVerifiedOutsideDnd = preQuietVerifiedOutsideDnd,
         )
-        val diag = "ringer=${info.ringerModeLabel}, preQuiet=${preQuietRingerModeLabel ?: "unknown"}/${preQuietVolumePercent ?: -1}%, notif=${info.notificationVolumePercent}%, ring=${info.ringVolumePercent}%, alarm=${info.alarmVolumePercent}%, media=${info.mediaVolumePercent}%"
+        val diag = "ringer=${info.ringerModeLabel}, preQuiet=${preQuietRingerModeLabel ?: "unknown"}/${preQuietVolumePercent ?: -1}% (verified=$preQuietVerifiedOutsideDnd), notif=${info.notificationVolumePercent}%, ring=${info.ringVolumePercent}%, alarm=${info.alarmVolumePercent}%, media=${info.mediaVolumePercent}%"
         if (!routing.shouldPlay) {
             return PlaybackPreviewResult(false, "${routing.skipReason ?: "Quiet tone skipped."} ($diag)")
         }
@@ -749,6 +760,7 @@ class AudioHapticPocAdapter(private val context: Context) {
         preQuietRingerModeLabel: String? = null,
         preQuietVolumePercent: Int? = null,
         forceOverrideSound: Boolean = false,
+        preQuietVerifiedOutsideDnd: Boolean = true,
     ): PlaybackPreviewResult {
         stopAudioOnly()
         val info = probeHardware()
@@ -759,8 +771,9 @@ class AudioHapticPocAdapter(private val context: Context) {
             preQuietVolumePercent = preQuietVolumePercent,
             isIncomingCall = true,
             forceOverrideSound = forceOverrideSound,
+            preQuietVerifiedOutsideDnd = preQuietVerifiedOutsideDnd,
         )
-        val diag = "ringer=${info.ringerModeLabel}, preQuiet=${preQuietRingerModeLabel ?: "unknown"}/${preQuietVolumePercent ?: -1}%, notif=${info.notificationVolumePercent}%, ring=${info.ringVolumePercent}%, alarm=${info.alarmVolumePercent}%, override=$forceOverrideSound"
+        val diag = "ringer=${info.ringerModeLabel}, preQuiet=${preQuietRingerModeLabel ?: "unknown"}/${preQuietVolumePercent ?: -1}% (verified=$preQuietVerifiedOutsideDnd), notif=${info.notificationVolumePercent}%, ring=${info.ringVolumePercent}%, alarm=${info.alarmVolumePercent}%, override=$forceOverrideSound"
         if (!routing.shouldPlay) {
             return PlaybackPreviewResult(false, "${routing.skipReason ?: "Quiet call ringtone skipped."} ($diag)")
         }

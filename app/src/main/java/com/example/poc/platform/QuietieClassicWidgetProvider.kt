@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
@@ -19,7 +18,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * 2x1 Classic Home-Screen Widget (Obsidian Dial Capsule) synced to QuietieStateStore.
+ * 2x1 Classic Home-Screen Widget synced to QuietieStateStore and active QuietieThemeMode
+ * via pure native XML drawable resources (zero Bitmap IPC, zero setColorFilter reflection).
  */
 class QuietieClassicWidgetProvider : AppWidgetProvider() {
 
@@ -30,9 +30,10 @@ class QuietieClassicWidgetProvider : AppWidgetProvider() {
                 val coordinator = QuietiePocCoordinator(context)
                 val prefs = coordinator.stateStore.readPreferences()
                 QuietieWidgetLocale.saveLanguageCode(context, prefs.languageCode)
+                QuietieWidgetLocale.saveThemeModeName(context, prefs.themeModeName)
                 val state = coordinator.resolveAuthoritativeSurfaceState()
                 val views = buildRemoteViews(context, state)
-                appWidgetIds.forEach { appWidgetManager.updateAppWidget(it, views) }
+                appWidgetIds.forEach { runCatching { appWidgetManager.updateAppWidget(it, views) } }
             } finally {
                 pendingResult.finish()
             }
@@ -76,22 +77,35 @@ class QuietieClassicWidgetProvider : AppWidgetProvider() {
         fun refreshAll(context: Context, state: QuietieLiveState) {
             val mgr = AppWidgetManager.getInstance(context) ?: return
             val provider = ComponentName(context, QuietieClassicWidgetProvider::class.java)
-            val ids = runCatching { mgr.getAppWidgetIds(provider) }.getOrDefault(IntArray(0))
-            if (ids.isEmpty()) return
             val views = buildRemoteViews(context, state)
-            ids.forEach { mgr.updateAppWidget(it, views) }
+            val ids = runCatching { mgr.getAppWidgetIds(provider) }.getOrDefault(IntArray(0))
+            if (ids.isNotEmpty()) {
+                runCatching { mgr.updateAppWidget(ids, views) }
+            }
+            runCatching { mgr.updateAppWidget(provider, views) }
         }
 
         fun buildRemoteViews(context: Context, state: QuietieLiveState): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_quietie_classic)
             val copy = QuietieWidgetLocale.copyFor(context)
+            val themeMode = QuietieWidgetLocale.resolveThemeMode(context)
+            val spec = QuietieWidgetThemeRenderer.specFor(themeMode)
+            val res = QuietieWidgetDrawableCatalog.drawablesFor(themeMode)
+
+            views.setImageViewResource(R.id.widget_classic_thumb_on, res.switchThumbOn)
+            views.setImageViewResource(R.id.widget_classic_thumb_off, res.switchThumbOff)
 
             when (state.effectiveMode) {
                 EffectiveModeState.QUIET -> {
-                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_pill_quiet)
-                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_quiet)
-                    views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_moon_dark)
-                    val title = if (state.activeProfileId == "quiet" || state.activeProfileName.equals("Quiet", ignoreCase = true)) {
+                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", res.pillQuietBg)
+                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", res.medQuietBg)
+                    views.setImageViewResource(R.id.widget_classic_icon, res.iconMoonMedallion)
+                    val isDefaultProfile = state.activeProfileId.isBlank() ||
+                        state.activeProfileId == "quiet" ||
+                        state.activeProfileId == "normal" ||
+                        state.activeProfileName.equals("Quiet", ignoreCase = true) ||
+                        state.activeProfileName.equals("Normal", ignoreCase = true)
+                    val title = if (isDefaultProfile) {
                         copy.quietShort
                     } else {
                         state.activeProfileName.ifBlank { copy.quietShort }
@@ -101,36 +115,36 @@ class QuietieClassicWidgetProvider : AppWidgetProvider() {
                         R.id.widget_classic_subtitle,
                         state.manualOverrideDurationLabel ?: copy.priorityOnlySub,
                     )
-                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#F4F6F3"))
-                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#A4B4A6"))
-                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", R.drawable.bg_widget_switch_track_on)
+                    views.setTextColor(R.id.widget_classic_title, spec.textPrimary)
+                    views.setTextColor(R.id.widget_classic_subtitle, spec.textMuted)
+                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", res.switchTrackOn)
                     views.setViewVisibility(R.id.widget_classic_thumb_on, View.VISIBLE)
                     views.setViewVisibility(R.id.widget_classic_thumb_off, View.GONE)
                 }
                 EffectiveModeState.CHECK, EffectiveModeState.LIMITED -> {
-                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_pill_check)
-                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_check)
-                    views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_check)
+                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", res.pillCheckBg)
+                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", res.medCheckBg)
+                    views.setImageViewResource(R.id.widget_classic_icon, res.iconCheck)
                     views.setTextViewText(
                         R.id.widget_classic_title,
                         if (state.effectiveMode == EffectiveModeState.LIMITED) copy.limitedShort else copy.checkShort,
                     )
                     views.setTextViewText(R.id.widget_classic_subtitle, copy.tapToReviewSub)
-                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#F5D19B"))
-                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#C7A474"))
-                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", R.drawable.bg_widget_switch_track_off)
+                    views.setTextColor(R.id.widget_classic_title, spec.textCheck)
+                    views.setTextColor(R.id.widget_classic_subtitle, spec.textMuted)
+                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", res.switchTrackOff)
                     views.setViewVisibility(R.id.widget_classic_thumb_on, View.GONE)
                     views.setViewVisibility(R.id.widget_classic_thumb_off, View.VISIBLE)
                 }
                 else -> {
-                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", R.drawable.bg_widget_obsidian_pill_normal)
-                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", R.drawable.bg_widget_medallion_normal)
-                    views.setImageViewResource(R.id.widget_classic_icon, R.drawable.ic_widget_sun)
+                    views.setInt(R.id.widget_classic_root, "setBackgroundResource", res.pillNormalBg)
+                    views.setInt(R.id.widget_classic_medallion, "setBackgroundResource", res.medNormalBg)
+                    views.setImageViewResource(R.id.widget_classic_icon, res.iconSun)
                     views.setTextViewText(R.id.widget_classic_title, copy.normalShort)
                     views.setTextViewText(R.id.widget_classic_subtitle, copy.allAlertsNormalSub)
-                    views.setTextColor(R.id.widget_classic_title, Color.parseColor("#EFF2EE"))
-                    views.setTextColor(R.id.widget_classic_subtitle, Color.parseColor("#939A95"))
-                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", R.drawable.bg_widget_switch_track_off)
+                    views.setTextColor(R.id.widget_classic_title, spec.textPrimary)
+                    views.setTextColor(R.id.widget_classic_subtitle, spec.textMuted)
+                    views.setInt(R.id.widget_classic_switch_track, "setBackgroundResource", res.switchTrackOff)
                     views.setViewVisibility(R.id.widget_classic_thumb_on, View.GONE)
                     views.setViewVisibility(R.id.widget_classic_thumb_off, View.VISIBLE)
                 }

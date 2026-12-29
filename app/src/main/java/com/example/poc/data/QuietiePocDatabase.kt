@@ -144,6 +144,13 @@ data class ManagedContactEntity(
     val overrideSoundSettings: Boolean = false,
     val priorityLevel: Float = 0.42f,
     val hasActiveIndicator: Boolean = true,
+    val avatarPath: String? = null,
+    val avatarTintKey: String? = null,
+    val systemContactName: String = "",
+    val secondaryPhoneNumber: String = "",
+    val relationshipTag: String = "",
+    val personalNote: String = "",
+    val repeatCallerBreakthrough: Boolean = false,
 )
 
 /**
@@ -355,7 +362,7 @@ interface WidgetConfigDao {
         CustomAudioAssetEntity::class,
         WidgetConfigEntity::class,
     ],
-    version = 3,
+    version = 5,
     exportSchema = false,
 )
 abstract class QuietiePocDatabase : RoomDatabase() {
@@ -473,6 +480,24 @@ abstract class QuietiePocDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `avatarPath` TEXT")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `avatarTintKey` TEXT")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `systemContactName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `secondaryPhoneNumber` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `relationshipTag` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `personalNote` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `managed_contacts` ADD COLUMN `repeatCallerBreakthrough` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `managed_contacts` SET `systemContactName` = `displayName` WHERE `systemContactName` = ''")
+            }
+        }
+
         @Volatile
         private var instance: QuietiePocDatabase? = null
 
@@ -483,7 +508,7 @@ abstract class QuietiePocDatabase : RoomDatabase() {
                     QuietiePocDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

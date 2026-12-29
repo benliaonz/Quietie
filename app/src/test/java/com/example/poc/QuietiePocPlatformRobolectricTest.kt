@@ -127,21 +127,45 @@ class QuietiePocPlatformRobolectricTest {
 
     @Test
     fun widgetRemoteViewsRenderDistinctStatesWithoutColorAlone() {
-        val normalViews = QuietieMiniWidgetProvider.buildRemoteViews(
-            context,
+        com.example.poc.platform.QuietieWidgetLocale.saveLanguageCode(context, "ZH_CN")
+        val states = listOf(
             QuietieLiveState(effectiveMode = EffectiveModeState.NORMAL),
-        )
-        val quietViews = QuietieMiniWidgetProvider.buildRemoteViews(
-            context,
             QuietieLiveState(effectiveMode = EffectiveModeState.QUIET),
-        )
-        val checkViews = QuietieMiniWidgetProvider.buildRemoteViews(
-            context,
             QuietieLiveState(effectiveMode = EffectiveModeState.CHECK),
         )
-        assertNotNull(normalViews)
-        assertNotNull(quietViews)
-        assertNotNull(checkViews)
+        val parent = android.widget.FrameLayout(context)
+        com.example.ui.theme.QuietieThemeMode.entries.forEach { mode ->
+            com.example.poc.platform.QuietieWidgetLocale.saveThemeModeName(context, mode.name)
+            val expectedSpec = com.example.poc.platform.QuietieWidgetThemeRenderer.specFor(mode)
+            states.forEach { state ->
+                val mini = QuietieMiniWidgetProvider.buildRemoteViews(context, state)
+                val classic = com.example.poc.platform.QuietieClassicWidgetProvider.buildRemoteViews(context, state)
+                val profiles = com.example.poc.platform.QuietieProfilesWidgetProvider.buildRemoteViews(context, state, null, null)
+                listOf(mini, classic, profiles).forEach { rv ->
+                    val parcel = android.os.Parcel.obtain()
+                    rv.writeToParcel(parcel, 0)
+                    val sizeBytes = parcel.dataSize()
+                    assertTrue("RemoteViews parcel too large ($sizeBytes bytes) for $mode/$state", sizeBytes < 16_384)
+                    parcel.setDataPosition(0)
+                    val recreated = android.widget.RemoteViews.CREATOR.createFromParcel(parcel)
+                    parcel.recycle()
+                    val inflated = recreated.apply(context, parent)
+                    assertNotNull(inflated)
+                    if (state.effectiveMode == EffectiveModeState.QUIET) {
+                        val miniLabel = inflated.findViewById<android.widget.TextView>(com.example.R.id.widget_label)
+                        if (miniLabel != null) {
+                            assertEquals("安静", miniLabel.text.toString())
+                            assertEquals(expectedSpec.textQuietAccent, miniLabel.currentTextColor)
+                        }
+                        val deckHeader = inflated.findViewById<android.widget.TextView>(com.example.R.id.widget_profiles_header)
+                        if (deckHeader != null) {
+                            assertEquals("安静模式", deckHeader.text.toString())
+                            assertEquals(expectedSpec.textPrimary, deckHeader.currentTextColor)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Test

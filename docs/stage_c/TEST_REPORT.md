@@ -1,6 +1,6 @@
 # Quietie — Stage C Test Report
 
-**Build Target**: `compileSdk = 36`, `targetSdk = 36`, `minSdk = 24`  
+**Build Target**: `compileSdk = 36`, `targetSdk = 36`, `minSdk = 35` (Android 15+; originally executed as a historical Stage C snapshot when `minSdk = 24`)  
 **Environment**: Cloud Android build container (no physical device, no ADB, offline test runtime).
 
 ---

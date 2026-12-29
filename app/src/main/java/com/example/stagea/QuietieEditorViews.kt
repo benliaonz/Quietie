@@ -82,19 +82,26 @@ fun HealthCheckView(
     onOpenUsageAccess: () -> Unit = {},
 ) {
     val extra = LocalQuietieColors.current
+    val lang = LocalQuietieLanguage.current
     val dndRecord = permissionGateReport?.record(ManagedPermission.DND_CORE)
     val listenerRecord = permissionGateReport?.record(ManagedPermission.NOTIFICATION_LISTENER)
     val callRecord = permissionGateReport?.record(ManagedPermission.CALL_SCREENING)
     val usageRecord = permissionGateReport?.record(ManagedPermission.USAGE_ACCESS)
+    val dndCopy = remember(dndRecord, lang) { dndRecord?.let { QuietieLocalization.permissionRecord(it, lang) } }
 
     val dndReady = dndRecord?.state == PermissionState.READY || (dndRecord == null && envSnapshot?.dndGranted == true)
     val dndGranted = envSnapshot?.dndGranted == true
     val listenerDisconnected = permissionGateReport?.listenerGrantedButDisconnected == true
-    val oemSpec = remember(oemFamily, listenerDisconnected) {
-        DeviceCompatibilityAdvisor.guidanceFor(
+    val oemSpec = remember(oemFamily, listenerDisconnected, lang) {
+        QuietieLocalization.oemGuidance(
             permission = ManagedPermission.DND_CORE,
-            oemFamily = oemFamily,
+            base = DeviceCompatibilityAdvisor.guidanceFor(
+                permission = ManagedPermission.DND_CORE,
+                oemFamily = oemFamily,
+                showBackgroundTip = listenerDisconnected,
+            ),
             showBackgroundTip = listenerDisconnected,
+            lang = lang,
         )
     }
 
@@ -143,7 +150,7 @@ fun HealthCheckView(
                             color = if (readiness == FeatureReadiness.READY) extra.pebbleRingBg else extra.attentionBannerBg,
                         ) {
                             Text(
-                                text = readiness.badgeLabel,
+                                text = QuietieLocalization.featureReadiness(readiness, lang),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = if (readiness == FeatureReadiness.READY) extra.pebbleRingText else extra.attentionBannerTitle,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -151,15 +158,23 @@ fun HealthCheckView(
                         }
                     }
                     Text(
-                        text = dndRecord?.summary ?: if (dndGranted) {
-                            "Do Not Disturb access is enabled. Run a safe check to confirm Quietie's rule."
+                        text = dndCopy?.summary ?: if (dndGranted) {
+                            tr(
+                                "Do Not Disturb access is enabled. Run a safe check to confirm Quietie's rule.",
+                                "勿扰权限已开启。可运行一次安全核验确认 Quietie 规则就绪。",
+                                "勿擾權限已開啟。可執行一次安全核驗確認 Quietie 規則就緒。",
+                            )
                         } else {
-                            "Quietie needs Do Not Disturb access before Quiet mode can silence distractions."
+                            tr(
+                                "Quietie needs Do Not Disturb access before Quiet mode can silence distractions.",
+                                "请先授予勿扰权限，Quietie 才能在安静模式下静音无关打扰。",
+                                "請先授予勿擾權限，Quietie 才能在安靜模式下靜音無關打擾。",
+                            )
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    dndRecord?.let { LayeredVerificationPills(layers = it.layers) }
+                    dndRecord?.let { LayeredVerificationPills(layers = it.layers, localizedCopy = dndCopy) }
 
                     if (functionalCheckResult != null) {
                         Surface(
@@ -168,7 +183,7 @@ fun HealthCheckView(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = functionalCheckResult.detail,
+                                text = QuietieLocalization.functionalCheckDetail(functionalCheckResult, lang),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (functionalCheckResult.passed) extra.pebbleRingText else extra.warningText,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -229,14 +244,14 @@ fun HealthCheckView(
             ) {
                 Column {
                     DiagRow(
-                        label = "Do Not Disturb · Tier 1 Core",
-                        trailing = "${dndRecord?.state?.displayLabel ?: if (dndGranted) "Ready" else "Not granted"} ›",
+                        label = tr("Do Not Disturb · Tier 1 Core", "勿扰权限 · 核心必需", "勿擾權限 · 核心必需"),
+                        trailing = "${dndRecord?.let { QuietieLocalization.permissionState(it.state, lang) } ?: if (dndGranted) tr("Ready", "已就绪", "已就緒") else tr("Not granted", "未开启", "未開啟")} ›",
                         onClick = if (dndRecord?.state == PermissionState.RESTRICTED) onRepairDndRule else onOpenDndSettings,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DiagRow(
-                        label = "Notification access · Tier 2 Optional",
-                        trailing = "${if (listenerDisconnected) "Disconnected" else listenerRecord?.state?.displayLabel ?: "Optional"} ›",
+                        label = tr("Notification access · Tier 2 Optional", "通知使用权 · 应用识别（可选）", "通知使用權 · 應用識別（可選）"),
+                        trailing = "${if (listenerDisconnected) tr("Disconnected", "已断开", "已中斷") else listenerRecord?.let { QuietieLocalization.permissionState(it.state, lang) } ?: tr("Optional", "可选", "可選")} ›",
                         onClick = onOpenNotificationRationale,
                     )
                     if (listenerDisconnected) {
@@ -245,7 +260,7 @@ fun HealthCheckView(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                         ) {
                             QuietiePillButton(
-                                text = "Reconnect listener",
+                                text = tr("Reconnect listener", "重连通知服务", "重連通知服務"),
                                 style = QuietieButtonStyle.SECONDARY,
                                 onClick = onReconnectListener,
                                 modifier = Modifier.weight(1f),
@@ -258,7 +273,7 @@ fun HealthCheckView(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                         ) {
                             QuietiePillButton(
-                                text = "Test listener event",
+                                text = tr("Test listener event", "运行监听自检", "執行監聽自檢"),
                                 style = QuietieButtonStyle.OUTLINED,
                                 onClick = onRunListenerSelfTest,
                                 modifier = Modifier.weight(1f),
@@ -268,15 +283,9 @@ fun HealthCheckView(
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DiagRow(
-                        label = "Caller control · Tier 2 (Call Screening)",
-                        trailing = "${callRecord?.state?.displayLabel ?: "Optional"} ›",
+                        label = tr("Caller control · Tier 2 (Call Screening)", "来电控制 · 按联系人静音/震动", "來電控制 · 按聯絡人靜音/震動"),
+                        trailing = "${callRecord?.let { QuietieLocalization.permissionState(it.state, lang) } ?: tr("Optional", "可选", "可選")} ›",
                         onClick = onRequestCallScreeningRole,
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    DiagRow(
-                        label = "Usage access · Tier 3 Optional",
-                        trailing = "${usageRecord?.state?.displayLabel ?: "Optional"} ›",
-                        onClick = onOpenUsageAccess,
                     )
                 }
             }
@@ -290,7 +299,7 @@ fun HealthCheckView(
         // Compact everyday tools
         item {
             Text(
-                text = "Tools",
+                text = tr("Tools", "实用工具", "實用工具"),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -302,20 +311,20 @@ fun HealthCheckView(
             ) {
                 Column {
                     DiagRow(
-                        label = "Test sound & vibration",
-                        trailing = if (showInlineTest) "Hide" else "Open ›",
+                        label = tr("Test sound & vibration", "测试提示音与震动", "測試提示音與震動"),
+                        trailing = if (showInlineTest) tr("Hide", "收起", "收合") else tr("Open ›", "展开 ›", "展開 ›"),
                         onClick = { showInlineTest = !showInlineTest },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DiagRow(
-                        label = "Recent activity",
-                        trailing = "Open ›",
+                        label = tr("Recent activity", "近期活动记录", "近期活動紀錄"),
+                        trailing = tr("Open ›", "查看 ›", "檢視 ›"),
                         onClick = onOpenRecentActivity,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DiagRow(
-                        label = "Restore original settings",
-                        trailing = "Open ›",
+                        label = tr("Restore original settings", "恢复原始系统设置", "還原原始系統設定"),
+                        trailing = tr("Open ›", "查看 ›", "檢視 ›"),
                         onClick = onOpenRestoreSettings,
                     )
                 }
@@ -333,11 +342,11 @@ fun HealthCheckView(
                             vibrationTested = vibrationTested,
                             onPlaySound = {
                                 soundTested = true
-                                testResultNote = onPlaySoundTest()
+                                testResultNote = QuietieLocalization.statusNote(onPlaySoundTest(), lang)
                             },
                             onPlayVibration = {
                                 vibrationTested = true
-                                testResultNote = onPlayHapticTest(currentPattern)
+                                testResultNote = QuietieLocalization.statusNote(onPlayHapticTest(currentPattern), lang)
                             },
                         )
                         Row(
@@ -346,22 +355,26 @@ fun HealthCheckView(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "Haptic: ${currentPattern.displayName}",
+                                text = tr(
+                                    "Haptic: ${currentPattern.displayName}",
+                                    "当前震动：${QuietieLocalization.hapticName(currentPattern.displayName, lang)}",
+                                    "目前震動：${QuietieLocalization.hapticName(currentPattern.displayName, lang)}",
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 QuietiePillButton(
-                                    text = "Next pattern",
+                                    text = tr("Next pattern", "切换波形", "切換波形"),
                                     style = QuietieButtonStyle.SECONDARY,
                                     onClick = { selectedHapticIdx = (selectedHapticIdx + 1) % patterns.size },
                                 )
                                 QuietiePillButton(
-                                    text = "Stop",
+                                    text = tr("Stop", "停止", "停止"),
                                     style = QuietieButtonStyle.OUTLINED,
                                     onClick = {
                                         onStopAudioHaptics()
-                                        testResultNote = "Stopped active preview."
+                                        testResultNote = lang.tr("Stopped active preview.", "已停止当前试听。", "已停止目前試聽。")
                                     },
                                 )
                             }
@@ -382,8 +395,8 @@ fun HealthCheckView(
         if (capabilities.isNotEmpty() || envSnapshot != null) {
             item {
                 DiagCardRow(
-                    label = "Device capabilities & diagnostics",
-                    trailing = if (showAdvancedDetails) "Hide" else "Show ›",
+                    label = tr("Device capabilities & diagnostics", "设备能力与底层诊断", "裝置能力與底層診斷"),
+                    trailing = if (showAdvancedDetails) tr("Hide", "收起", "收合") else tr("Show ›", "展开 ›", "展開 ›"),
                     onClick = {
                         showAdvancedDetails = !showAdvancedDetails
                         if (showAdvancedDetails) onRefreshProbe()
@@ -402,13 +415,13 @@ fun HealthCheckView(
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "${envSnapshot.manufacturer} ${envSnapshot.model} · Android API ${envSnapshot.sdkInt} · Ringer: ${envSnapshot.hardwareAudioHaptics.ringerModeLabel}",
+                                text = "${envSnapshot.manufacturer} ${envSnapshot.model} · Android API ${envSnapshot.sdkInt} · ${tr("Ringer", "铃声模式", "鈴聲模式")}: ${QuietieLocalization.ringerModeLabel(envSnapshot.hardwareAudioHaptics.ringerModeLabel, lang)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             if (!liveStatusNote.isNullOrBlank()) {
                                 Text(
-                                    text = liveStatusNote,
+                                    text = QuietieLocalization.statusNote(liveStatusNote, lang),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -419,6 +432,7 @@ fun HealthCheckView(
             }
 
             items(capabilities, key = { it.id }) { cap ->
+                val (capTitle, capSummary) = QuietieLocalization.capabilityItem(cap, lang)
                 val badgeBg = when (cap.status) {
                     CapabilityStatus.SUPPORTED -> extra.pebbleRingBg
                     CapabilityStatus.LIMITED -> extra.warningBg
@@ -451,14 +465,14 @@ fun HealthCheckView(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = cap.title,
+                                text = capTitle,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 modifier = Modifier.weight(1f),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(shape = RoundedCornerShape(10.dp), color = badgeBg) {
                                 Text(
-                                    text = cap.status.badge,
+                                    text = QuietieLocalization.capabilityStatus(cap.status, lang),
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                     color = badgeFg,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -466,7 +480,7 @@ fun HealthCheckView(
                             }
                         }
                         Text(
-                            text = cap.summary,
+                            text = capSummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -478,7 +492,7 @@ fun HealthCheckView(
 }
 
 @Composable
-private fun DiagCardRow(label: String, trailing: String, onClick: () -> Unit) {
+private fun DiagCardRow(label: String, trailing: String, onClick: (() -> Unit)? = null) {
     QuietieCard(
         cornerRadius = 15.dp,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -498,14 +512,15 @@ private fun DiagCardRow(label: String, trailing: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DiagRow(label: String, trailing: String, onClick: () -> Unit) {
+private fun DiagRow(label: String, trailing: String, onClick: (() -> Unit)? = null) {
+    val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 54.dp)
-            .clickable(onClick = onClick),
+            .then(clickModifier),
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Spacer(modifier = Modifier.width(8.dp))
@@ -523,17 +538,22 @@ fun RecentActivityView(
     onBack: () -> Unit,
 ) {
     val extra = LocalQuietieColors.current
+    val lang = LocalQuietieLanguage.current
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { SubViewHeader(title = "Recent activity", onBack = onBack) }
+        item { SubViewHeader(title = tr("Recent activity", "近期活动记录", "近期活動紀錄"), onBack = onBack) }
 
         item {
             Surface(shape = RoundedCornerShape(14.dp), color = extra.warningBg, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Local P1 metadata only · Stored on-device in Room, excluded from cloud backup · Zero message text stored. Applied is not proof of audible outcome.",
+                    text = tr(
+                        "Local P1 metadata only · Stored on-device in Room, excluded from cloud backup · Zero message text stored. Applied is not proof of audible outcome.",
+                        "仅保存本机状态元数据 · 不参与云端备份 · 绝不存储消息正文。已应用规则不代表系统外放音量一定可听见。",
+                        "僅保存本機狀態中繼資料 · 不參與雲端備份 · 絕不儲存訊息正文。已套用規則不代表系統外放音量一定可聽見。",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = extra.warningText,
                     modifier = Modifier.padding(14.dp),
@@ -545,7 +565,11 @@ fun RecentActivityView(
             item {
                 QuietieCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "No recent activity recorded yet. Toggle Quiet mode or test alerts to record local P1 metadata.",
+                        text = tr(
+                            "No recent activity recorded yet. Toggle Quiet mode or test alerts to record local P1 metadata.",
+                            "暂无活动记录。切换安静模式或试听提示音后，将在此显示本机状态日志。",
+                            "暫無活動紀錄。切換安靜模式或試聽提示音後，將在此顯示本機狀態日誌。",
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -560,13 +584,13 @@ fun RecentActivityView(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(rec.summary, style = MaterialTheme.typography.bodyMedium)
-                            Text(rec.time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(QuietieLocalization.activitySummary(rec.summary, lang), style = MaterialTheme.typography.bodyMedium)
+                            Text(QuietieLocalization.activityTime(rec.time, lang), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                             Text(
-                                text = rec.status,
+                                text = QuietieLocalization.activityStatus(rec.status, lang),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
@@ -578,7 +602,7 @@ fun RecentActivityView(
 
         item {
             QuietiePillButton(
-                text = "Clear activity",
+                text = tr("Clear activity", "清空记录", "清除紀錄"),
                 style = QuietieButtonStyle.SECONDARY,
                 onClick = onClear,
                 enabled = records.isNotEmpty(),
@@ -600,6 +624,7 @@ fun RestoreSettingsView(
     restoreResultNote: String? = null,
 ) {
     val extra = LocalQuietieColors.current
+    val lang = LocalQuietieLanguage.current
     var restoredClicked by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -607,11 +632,15 @@ fun RestoreSettingsView(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { SubViewHeader(title = "Restore settings", onBack = onBack) }
+        item { SubViewHeader(title = tr("Restore settings", "恢复原始设置", "還原原始設定"), onBack = onBack) }
 
         item {
             Text(
-                text = "Review what Quietie owns and will revert. External changes made outside Quietie are always left untouched.",
+                text = tr(
+                    "Review what Quietie owns and will revert. External changes made outside Quietie are always left untouched.",
+                    "查看 Quietie 创建并即将撤销的改动。你在系统设置中自行修改的其他选项将保持不变。",
+                    "檢視 Quietie 建立並即將撤銷的更動。你在系統設定中自行修改的其他選項將保持不變。",
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -619,6 +648,7 @@ fun RestoreSettingsView(
 
         if (restorePlan.isNotEmpty()) {
             items(restorePlan, key = { it.snapshot.id }) { item ->
+                val (label, decision, note) = QuietieLocalization.restorePlanItem(item, lang)
                 QuietieCard(contentPadding = PaddingValues(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
@@ -626,19 +656,28 @@ fun RestoreSettingsView(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(item.snapshot.displayLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Text(item.decision.label, style = MaterialTheme.typography.labelSmall, color = extra.primaryButtonBg)
+                            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Text(decision, style = MaterialTheme.typography.labelSmall, color = extra.primaryButtonBg)
                         }
-                        Text(item.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         } else {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DiagCardRow("Quietie AutomaticZenRule", "Remove only if owned", onClick = {})
-                    DiagCardRow("Contact ringtones", "Revert Quietie changes only", onClick = {})
-                    DiagCardRow("External changes", "Leave untouched", onClick = {})
+                    DiagCardRow(
+                        tr("Quietie AutomaticZenRule", "Quietie 专属勿扰规则", "Quietie 專屬勿擾規則"),
+                        tr("Remove only if owned", "仅移除自有规则", "僅移除自有規則"),
+                    )
+                    DiagCardRow(
+                        tr("Contact ringtones", "联系人铃声设置", "聯絡人鈴聲設定"),
+                        tr("Revert Quietie changes only", "仅还原 Quietie 改动", "僅還原 Quietie 更動"),
+                    )
+                    DiagCardRow(
+                        tr("External changes", "外部系统设置修改", "外部系統設定修改"),
+                        tr("Leave untouched", "保持不变", "保持不變"),
+                    )
                 }
             }
         }
@@ -646,7 +685,11 @@ fun RestoreSettingsView(
         item {
             Surface(shape = RoundedCornerShape(14.dp), color = extra.warningBg, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Android does not run app code on uninstall. Use this screen to restore your original settings before uninstalling Quietie.",
+                    text = tr(
+                        "Android does not run app code on uninstall. Use this screen to restore your original settings before uninstalling Quietie.",
+                        "Android 在卸载应用时不会运行清理代码。如需卸载 Quietie，建议先在此页一键恢复原始系统设置。",
+                        "Android 在解除安裝應用時不會執行清理程式碼。如需解除安裝 Quietie，建議先在此頁一鍵還原原始系統設定。",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = extra.warningText,
                     modifier = Modifier.padding(14.dp),
@@ -657,7 +700,11 @@ fun RestoreSettingsView(
         if (restoredClicked || !restoreResultNote.isNullOrBlank()) {
             item {
                 Text(
-                    text = restoreResultNote ?: "Restored Quietie-owned settings and returned to Normal.",
+                    text = restoreResultNote?.let { QuietieLocalization.statusNote(it, lang) } ?: tr(
+                        "Restored Quietie-owned settings and returned to Normal.",
+                        "已安全恢复 Quietie 管理的设置，并切回正常模式。",
+                        "已安全還原 Quietie 管理的設定，並切回正常模式。",
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     color = extra.primaryButtonBg,
                 )
@@ -666,7 +713,7 @@ fun RestoreSettingsView(
 
         item {
             QuietiePillButton(
-                text = "Restore original settings",
+                text = tr("Restore original settings", "恢复原始系统设置", "還原原始系統設定"),
                 onClick = {
                     restoredClicked = true
                     onConfirmRestore()
@@ -676,7 +723,7 @@ fun RestoreSettingsView(
             )
             Spacer(modifier = Modifier.height(10.dp))
             QuietiePillButton(
-                text = "Cancel",
+                text = tr("Cancel", "取消", "取消"),
                 style = QuietieButtonStyle.OUTLINED,
                 onClick = onBack,
                 modifier = Modifier.fillMaxWidth(),
@@ -692,12 +739,15 @@ fun RestoreSettingsView(
 fun ProfileEditorView(
     appsCount: Int,
     peopleCount: Int,
+    onOpenApps: () -> Unit = {},
+    onOpenPeople: () -> Unit = {},
     onOpenOtherRules: () -> Unit,
     onSaveProfile: (String, String) -> Unit,
     onBack: () -> Unit,
 ) {
     val extra = LocalQuietieColors.current
-    var name by remember { mutableStateOf("Meeting") }
+    val lang = LocalQuietieLanguage.current
+    var name by remember { mutableStateOf(lang.tr("Meeting", "会议", "會議")) }
     var startFrom by remember { mutableStateOf("Quiet") }
 
     LazyColumn(
@@ -705,13 +755,13 @@ fun ProfileEditorView(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { SubViewHeader(title = "Create profile", onBack = onBack) }
+        item { SubViewHeader(title = tr("Create profile", "创建模式", "建立模式"), onBack = onBack) }
 
         item {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Name") },
+                label = { Text(tr("Name", "模式名称", "模式名稱")) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().testTag("pr02_name_input"),
@@ -719,20 +769,23 @@ fun ProfileEditorView(
         }
 
         item {
-            Text("Start from", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr("Start from", "基于模板", "基於範本"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf("Quiet", "Blank profile").forEach { option ->
-                    val selected = startFrom == option
+                listOf(
+                    "Quiet" to tr("Quiet", "安静模式", "安靜模式"),
+                    "Blank profile" to tr("Blank profile", "空白模式", "空白模式"),
+                ).forEach { (optionKey, optionLabel) ->
+                    val selected = startFrom == optionKey
                     Surface(
-                        onClick = { startFrom = option },
+                        onClick = { startFrom = optionKey },
                         shape = RoundedCornerShape(14.dp),
                         color = if (selected) extra.pillButtonBg else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, if (selected) extra.primaryButtonBg else MaterialTheme.colorScheme.outline),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(12.dp)) {
-                            Text(option, style = MaterialTheme.typography.labelLarge)
+                            Text(optionLabel, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -742,18 +795,18 @@ fun ProfileEditorView(
         item {
             QuietieCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    DiagRow("My Apps", "$appsCount rules ›", onClick = {})
+                    DiagRow(tr("My Apps", "我的应用", "我的應用"), tr("$appsCount rules ›", "$appsCount 条规则 ›", "$appsCount 條規則 ›"), onClick = onOpenApps)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    DiagRow("My People", "$peopleCount rules ›", onClick = {})
+                    DiagRow(tr("My People", "重要联系人", "重要聯絡人"), tr("$peopleCount rules ›", "$peopleCount 条规则 ›", "$peopleCount 條規則 ›"), onClick = onOpenPeople)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    DiagRow("Other apps & callers", "Configure ›", onClick = onOpenOtherRules)
+                    DiagRow(tr("Other apps & callers", "其他未列应用与来电", "其他未列應用與來電"), tr("Configure ›", "设置 ›", "設定 ›"), onClick = onOpenOtherRules)
                 }
             }
         }
 
         item {
             QuietiePillButton(
-                text = "Save profile",
+                text = tr("Save profile", "保存模式", "儲存模式"),
                 enabled = name.isNotBlank(),
                 onClick = { onSaveProfile(name.trim(), startFrom) },
                 modifier = Modifier.fillMaxWidth(),
@@ -761,7 +814,7 @@ fun ProfileEditorView(
             )
             Spacer(modifier = Modifier.height(10.dp))
             QuietiePillButton(
-                text = "Cancel",
+                text = tr("Cancel", "取消", "取消"),
                 style = QuietieButtonStyle.OUTLINED,
                 onClick = onBack,
                 modifier = Modifier.fillMaxWidth(),
@@ -782,28 +835,36 @@ fun ScheduleEditorView(
     onBack: () -> Unit,
 ) {
     val extra = LocalQuietieColors.current
-    var name by remember { mutableStateOf(if (existingSchedules.isEmpty()) "Bedtime" else "Late Meeting") }
+    val lang = LocalQuietieLanguage.current
+    var name by remember {
+        mutableStateOf(
+            if (existingSchedules.isEmpty()) lang.tr("Bedtime", "夜间睡眠", "夜間睡眠")
+            else lang.tr("Late Meeting", "晚间会议", "晚間會議"),
+        )
+    }
     var profileName by remember { mutableStateOf(profiles.firstOrNull { !it.isReadOnly }?.name ?: "Quiet") }
     var selectedDays by remember { mutableStateOf(setOf(0, 1, 2, 3, 4)) }
     var startTime by remember { mutableStateOf(if (existingSchedules.isEmpty()) "22:00" else "23:00") }
     var endTime by remember { mutableStateOf(if (existingSchedules.isEmpty()) "07:00" else "01:00") }
     var enabled by remember { mutableStateOf(true) }
 
-    val dayLetters = listOf("M", "T", "W", "T", "F", "S", "S")
+    val dayLetters = QuietieLocalization.dayShortLabels(lang)
     val overnight = startTime > endTime
+    val matchedProfile = profiles.firstOrNull { it.name == profileName }
+    val displayProfileName = QuietieLocalization.profileName(matchedProfile?.id ?: "", profileName, lang)
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { SubViewHeader(title = "New schedule", onBack = onBack) }
+        item { SubViewHeader(title = tr("New schedule", "新建定时计划", "新增定時排程"), onBack = onBack) }
 
         item {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Name") },
+                label = { Text(tr("Name", "计划名称", "排程名稱")) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().testTag("sc02_name_input"),
@@ -811,7 +872,7 @@ fun ScheduleEditorView(
         }
 
         item {
-            Text("Repeat", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr("Repeat", "重复周期", "重複週期"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 dayLetters.forEachIndexed { idx, letter ->
@@ -840,17 +901,17 @@ fun ScheduleEditorView(
         item {
             QuietieCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    DiagRow("Profile", "$profileName ›", onClick = {
+                    DiagRow(tr("Profile", "应用模式", "套用模式"), "$displayProfileName ›", onClick = {
                         val editable = profiles.filterNot { it.isReadOnly }
                         val idx = editable.indexOfFirst { it.name == profileName }
                         if (editable.isNotEmpty()) profileName = editable[(idx + 1) % editable.size].name
                     })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    DiagRow("Starts", startTime, onClick = {
+                    DiagRow(tr("Starts", "开始时间", "開始時間"), startTime, onClick = {
                         startTime = if (startTime == "22:00") "23:00" else if (startTime == "23:00") "09:00" else "22:00"
                     })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    DiagRow("Ends", endTime, onClick = {
+                    DiagRow(tr("Ends", "结束时间", "結束時間"), endTime, onClick = {
                         endTime = if (endTime == "07:00") "01:00" else if (endTime == "01:00") "17:00" else "07:00"
                     })
                     if (overnight) {
@@ -860,7 +921,7 @@ fun ScheduleEditorView(
                             modifier = Modifier.padding(bottom = 10.dp),
                         ) {
                             Text(
-                                text = "Ends the following day",
+                                text = tr("Ends the following day", "次日结束（跨夜）", "隔日結束（跨夜）"),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = extra.pillButtonText,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -873,7 +934,7 @@ fun ScheduleEditorView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 54.dp),
                     ) {
-                        Text("Enabled", style = MaterialTheme.typography.bodyMedium)
+                        Text(tr("Enabled", "启用该计划", "啟用該排程"), style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = enabled, onCheckedChange = { enabled = it })
                     }
                 }
@@ -882,7 +943,7 @@ fun ScheduleEditorView(
 
         item {
             QuietiePillButton(
-                text = "Save schedule",
+                text = tr("Save schedule", "保存定时计划", "儲存定時排程"),
                 enabled = name.isNotBlank() && selectedDays.isNotEmpty(),
                 onClick = {
                     val candidate = PreviewSchedule(
@@ -909,7 +970,11 @@ fun ScheduleEditorView(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Tap Starts/Ends to cycle times. Adding a second overlapping schedule previews SC-03 overlap resolution.",
+                text = tr(
+                    "Tap Starts/Ends to cycle times. Adding an overlapping schedule will let you choose which profile takes priority.",
+                    "轻点「开始时间 / 结束时间」可快速切换时段；若计划时间重叠，保存时可选择优先模式。",
+                    "輕點「開始時間 / 結束時間」可快速切換時段；若排程時間重疊，儲存時可選擇優先模式。",
+                ),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.poc.platform.PlaybackPreviewResult
+import com.example.poc.platform.QuietieWidgetThemeRenderer
+import com.example.poc.platform.WidgetThemeSpec
 import com.example.ui.theme.LocalQuietieColors
 import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightContainer
@@ -101,7 +103,7 @@ fun BrandLogoReviewView(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 ) {
                     Text(
-                        text = "Quietie Brand Mark",
+                        text = tr("Quietie Brand Mark", "Quietie 品牌标识", "Quietie 品牌標誌"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -114,7 +116,7 @@ fun BrandLogoReviewView(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Quiet on your terms.",
+                        text = strings.slogan,
                         style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.6.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -146,7 +148,7 @@ fun BrandLogoReviewView(
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Adaptive · Round · Quick Tile · Small",
+                        text = tr("Adaptive · Round · Quick Tile · Small", "自适应图标 · 圆形 · 快捷磁贴 · 迷你图标", "自適應圖示 · 圓形 · 快速設定磚 · 迷你圖示"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -157,14 +159,14 @@ fun BrandLogoReviewView(
         item {
             QuietieCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Theme Palettes", style = MaterialTheme.typography.titleMedium)
-                    SwatchRow("Zen (Default · Free)", listOf(ZenBackground, ZenSageContainer, ZenPrimary, ZenPrimaryDeep)) {
+                    Text(tr("Theme Palettes", "主题色板", "主題色板"), style = MaterialTheme.typography.titleMedium)
+                    SwatchRow(tr("Zen (Default · Free)", "禅意浅色（默认 · 免费）", "禪意淺色（預設 · 免費）"), listOf(ZenBackground, ZenSageContainer, ZenPrimary, ZenPrimaryDeep)) {
                         onSelectTheme(QuietieThemeMode.ZEN)
                     }
-                    SwatchRow("Soft UI (Pro · Tactile Relief)", listOf(SoftUiBackground, SoftUiSurface, SoftUiContainer, SoftUiPrimary)) {
+                    SwatchRow(tr("Soft UI (Pro · Tactile Relief)", "柔光浮雕（Pro · 微立体）", "柔光浮雕（Pro · 微立體）"), listOf(SoftUiBackground, SoftUiSurface, SoftUiContainer, SoftUiPrimary)) {
                         onSelectTheme(QuietieThemeMode.SOFT_UI)
                     }
-                    SwatchRow("Midnight (Pro · Zero Neon)", listOf(MidnightBackground, MidnightSurface, MidnightContainer, MidnightPrimaryButton)) {
+                    SwatchRow(tr("Midnight (Pro · Zero Neon)", "午夜石墨（Pro · 护眼深色）", "午夜石墨（Pro · 護眼深色）"), listOf(MidnightBackground, MidnightSurface, MidnightContainer, MidnightPrimaryButton)) {
                         onSelectTheme(QuietieThemeMode.MIDNIGHT)
                     }
                 }
@@ -191,21 +193,19 @@ private fun SwatchRow(name: String, colors: List<Color>, onClick: () -> Unit) {
 }
 
 /**
- * Appearance & Language dedicated screen (wired to real DataStore preferences + localized)
+ * Appearance dedicated screen — themes & system dark mode follow only
  */
 @Composable
-fun AppearanceLanguageView(
+fun AppearanceView(
     themeMode: QuietieThemeMode,
     language: QuietieLanguage,
     onSelectTheme: (QuietieThemeMode) -> Unit,
-    onSelectLanguage: (QuietieLanguage) -> Unit,
     onBack: () -> Unit,
     hasProAccess: Boolean = true,
     onRequirePro: () -> Unit = {},
     followSystemDark: Boolean = false,
     onToggleFollowSystemDark: (Boolean) -> Unit = {},
 ) {
-    val extra = LocalQuietieColors.current
     val isZhCn = language == QuietieLanguage.ZH_CN
     val isZhTw = language == QuietieLanguage.ZH_TW
     fun tr(en: String, zhCn: String, zhTw: String): String = when {
@@ -219,17 +219,128 @@ fun AppearanceLanguageView(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { SubViewHeader(title = tr("Appearance & language", "外观与语言", "外觀與語言"), onBack = onBack) }
+        item { SubViewHeader(title = tr("Appearance", "外观主题", "外觀主題"), onBack = onBack) }
 
         item {
             Text(
-                text = tr("Theme", "主题风格", "主題風格"),
+                text = tr("Tech & Neon", "硬核科技 · 赛博霓虹", "硬核科技 · 賽博霓虹"),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = tr(
+                    "Home screen widgets automatically match your selected theme.",
+                    "桌面小组件配色会随你选择的主题自动同步变化。",
+                    "桌面小工具配色會隨你選擇的主題自動同步變化。",
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val techThemes = listOf(
+                    Triple(
+                        QuietieThemeMode.CYBER_NEON,
+                        tr("Cyber Neon", "赛博霓虹", "賽博霓虹"),
+                        tr("Carbon void, electric cyan & cyber magenta", "深黑碳纤 · 电光青蓝与赛博品红双色光环", "深黑碳纖 · 電光青藍與賽博品紅雙色光環"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.TITANIUM_STEALTH,
+                        tr("Titanium Stealth", "钛金暗影", "鈦金暗影"),
+                        tr("Brushed gunmetal & tactical action orange", "拉丝枪灰钛金 · 战术橙机械表冠", "拉絲槍灰鈦金 · 戰術橙機械錶冠"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.MATRIX_TERMINAL,
+                        tr("Matrix Terminal", "矩阵绿光", "矩陣綠光"),
+                        tr("Pitch-black OLED & phosphor emerald glow", "极夜纯黑 OLED · 荧光矩阵翡翠绿", "極夜純黑 OLED · 螢光矩陣翡翠綠"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.COBALT_MECHA,
+                        tr("Cobalt Mecha", "钴蓝机甲", "鈷藍機甲"),
+                        tr("Abyssal sapphire & arc-reactor cobalt", "深海钴蓝装甲 · 方舟反应堆冰蓝光束", "深海鈷藍裝甲 · 方舟反應堆冰藍光束"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.CRIMSON_OVERDRIVE,
+                        tr("Crimson Overdrive", "赤焰超频", "赤焰超頻"),
+                        tr("Forged carbon & laser redline crimson", "锻造碳黑 · 超跑红线激光赤焰", "鍛造碳黑 · 超跑紅線雷射赤焰"),
+                    ),
+                )
+                techThemes.forEach { (mode, name, sub) ->
+                    ThemeOptionCard(
+                        mode = mode,
+                        name = name,
+                        subtitle = sub,
+                        selected = mode == themeMode,
+                        isLocked = false,
+                        onClick = { onSelectTheme(mode) },
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = tr("Youthful & Pastel", "粉彩少女主题", "粉彩少女主題"),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val youthfulThemes = listOf(
+                    Triple(
+                        QuietieThemeMode.SAKURA_MILK,
+                        tr("Sakura Milk", "樱花初雪", "櫻花初雪"),
+                        tr("Porcelain blush & berry-rose moon", "奶油樱花粉 · 莓果玫瑰月牙", "奶油櫻花粉 · 莓果玫瑰月牙"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.LAVENDER_CLOUD,
+                        tr("Lavender Cloud", "微风薰衣草", "微風薰衣草"),
+                        tr("Pastel lilac mist & iris-violet", "梦幻香芋紫 · 鸢尾紫罗兰", "夢幻香芋紫 · 鳶尾紫羅蘭"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.MINT_CREAM,
+                        tr("Mint Cream", "海盐薄荷", "海鹽薄荷"),
+                        tr("Ice-mint ceramic & eucalyptus teal", "清爽薄荷冰 · 尤加利青绿", "清爽薄荷冰 · 尤加利青綠"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.PEACH_LATTE,
+                        tr("Peach Latte", "蜜桃奶杏", "蜜桃奶杏"),
+                        tr("Apricot cream & warm terracotta", "暖调蜜桃杏 · 烤奶橘棕", "暖調蜜桃杏 · 烤奶橘棕"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.VELVET_ROSE,
+                        tr("Velvet Rose · Dark", "丝绒玫瑰 · 深色", "絲絨玫瑰 · 深色"),
+                        tr("Plum-obsidian & soft sakura glow", "黑莓酒红暗夜 · 柔粉玫瑰光晕", "黑莓酒紅暗夜 · 柔粉玫瑰光暈"),
+                    ),
+                    Triple(
+                        QuietieThemeMode.STARRY_LILAC,
+                        tr("Starry Lilac · Dark", "星空香芋 · 深色", "星空香芋 · 深色"),
+                        tr("Midnight indigo & luminous lilac", "午夜星空蓝紫 · 柔光淡紫月牙", "午夜星空藍紫 · 柔光淡紫月牙"),
+                    ),
+                )
+                youthfulThemes.forEach { (mode, name, sub) ->
+                    ThemeOptionCard(
+                        mode = mode,
+                        name = name,
+                        subtitle = sub,
+                        selected = mode == themeMode,
+                        isLocked = false,
+                        onClick = { onSelectTheme(mode) },
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = tr("Classic Themes", "经典静谧主题", "經典靜謐主題"),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val themes = listOf(
+                val classicThemes = listOf(
                     Triple(
                         QuietieThemeMode.ZEN,
                         tr("Zen", "禅意浅色", "禪意淺色"),
@@ -251,43 +362,17 @@ fun AppearanceLanguageView(
                         tr("Calm graphite, zero neon", "沉静石墨深色，无刺眼亮色", "沉靜石墨深色，無刺眼亮色"),
                     ),
                 )
-                themes.forEach { (mode, name, sub) ->
+                classicThemes.forEach { (mode, name, sub) ->
                     val isProTheme = mode == QuietieThemeMode.SOFT_UI || mode == QuietieThemeMode.MIDNIGHT
                     val isLocked = isProTheme && !hasProAccess
-                    QuietieCard(
-                        cornerRadius = 15.dp,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        onClick = {
-                            if (isLocked) onRequirePro() else onSelectTheme(mode)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(name, style = MaterialTheme.typography.bodyLarge)
-                                Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (isLocked) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = extra.pebbleRingBg,
-                                ) {
-                                    Text(
-                                        text = "Pro",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = extra.pebbleRingText,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            } else {
-                                QuietieCheckbox(checked = !followSystemDark && mode == themeMode)
-                            }
-                        }
-                    }
+                    ThemeOptionCard(
+                        mode = mode,
+                        name = name,
+                        subtitle = sub,
+                        selected = !followSystemDark && mode == themeMode,
+                        isLocked = isLocked,
+                        onClick = { if (isLocked) onRequirePro() else onSelectTheme(mode) },
+                    )
                 }
                 QuietieCard(
                     cornerRadius = 15.dp,
@@ -307,9 +392,9 @@ fun AppearanceLanguageView(
                             )
                             Text(
                                 text = tr(
-                                    "Automatically switch between light and dark",
-                                    "随手机深色模式自动切换",
-                                    "隨手機深色模式自動切換",
+                                    "Applies to Classic themes only",
+                                    "仅对经典静谧主题生效，科技与粉彩主题保持固定配色",
+                                    "僅對經典靜謐主題生效，科技與粉彩主題保持固定配色",
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -323,14 +408,44 @@ fun AppearanceLanguageView(
                 }
             }
         }
+    }
+}
+
+/**
+ * Language dedicated screen — app display language selection only
+ */
+@Composable
+fun LanguageView(
+    language: QuietieLanguage,
+    onSelectLanguage: (QuietieLanguage) -> Unit,
+    onBack: () -> Unit,
+) {
+    val isZhCn = language == QuietieLanguage.ZH_CN
+    val isZhTw = language == QuietieLanguage.ZH_TW
+    fun tr(en: String, zhCn: String, zhTw: String): String = when {
+        isZhCn -> zhCn
+        isZhTw -> zhTw
+        else -> en
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item { SubViewHeader(title = tr("Language", "语言", "語言"), onBack = onBack) }
 
         item {
             Text(
-                text = tr("Language", "语言", "語言"),
-                style = MaterialTheme.typography.labelLarge,
+                text = tr(
+                    "Changes apply immediately across Quietie.",
+                    "切换后会立即应用到 Quietie 全部界面。",
+                    "切換後會立即套用到 Quietie 全部介面。",
+                ),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val langs = listOf(
                     QuietieLanguage.EN to "English",
@@ -342,7 +457,9 @@ fun AppearanceLanguageView(
                         cornerRadius = 15.dp,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                         onClick = { onSelectLanguage(lang) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("language_option_${lang.name.lowercase()}"),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -359,12 +476,98 @@ fun AppearanceLanguageView(
     }
 }
 
+@Composable
+private fun ThemeOptionCard(
+    mode: QuietieThemeMode,
+    name: String,
+    subtitle: String,
+    selected: Boolean,
+    isLocked: Boolean,
+    onClick: () -> Unit,
+) {
+    val extra = LocalQuietieColors.current
+    val spec = remember(mode) { QuietieWidgetThemeRenderer.specFor(mode) }
+    QuietieCard(
+        cornerRadius = 15.dp,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("theme_option_${mode.name.lowercase()}"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            // Circular 3-tone palette swatch preview (shell + dial well + crescent accent)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(spec.shellQuietStart), Color(spec.shellQuietEnd)),
+                        ),
+                    )
+                    .border(1.25.dp, Color(spec.quietRim), CircleShape)
+                    .padding(4.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(Color(spec.dialWellFill))
+                        .border(0.75.dp, Color(spec.quietRimBright).copy(alpha = 0.65f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = Color(spec.moonIcon),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (isLocked) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = extra.pebbleRingBg,
+                ) {
+                    Text(
+                        text = "Pro",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extra.pebbleRingText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            } else {
+                QuietieCheckbox(checked = selected)
+            }
+        }
+    }
+}
+
 /**
- * Widget Gallery & Quick Settings Tile Setup (clean user-facing copy, zero internal spec codes)
+ * Widget Gallery & Quick Settings Tile Setup (live theme-synced previews matching real Home Screen widgets)
  */
 @Composable
 fun WidgetsPreviewView(
     strings: QuietieStrings,
+    themeMode: QuietieThemeMode = QuietieThemeMode.ZEN,
     onOpenConfigure: () -> Unit,
     onOpenManualFallback: () -> Unit,
     onBack: () -> Unit,
@@ -381,6 +584,7 @@ fun WidgetsPreviewView(
         else -> en
     }
 
+    val spec = remember(themeMode) { QuietieWidgetThemeRenderer.specFor(themeMode) }
     var previewClassicQuiet by remember { mutableStateOf(true) }
     var previewDeckSelected by remember { mutableIntStateOf(1) } // 0 = Normal, 1 = Quiet, 2 = 1h Quiet
     var previewDeckQuick30m by remember { mutableStateOf(false) }
@@ -392,29 +596,32 @@ fun WidgetsPreviewView(
     ) {
         item { SubViewHeader(title = strings.widgetSetup, onBack = onBack) }
 
-        // --- 1x1 Mini Obsidian Dial ---
+        // --- 1x1 Mini Dial ---
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = tr("1×1 Mini Dial · Free", "1×1 黑曜石迷你表盘 · 免费", "1×1 黑曜石迷你錶盤 · 免費"),
+                    text = tr("1×1 Mini Dial · Synced to Theme", "1×1 迷你表盘 · 随主题变色", "1×1 迷你錶盤 · 隨主題變色"),
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    ObsidianMiniDialTile(
-                        state = ObsidianTileState.QUIET,
+                    ThemedMiniDialTile(
+                        spec = spec,
+                        state = ThemedTileState.QUIET,
                         label = strings.stateQuiet,
                         modifier = Modifier.weight(1f),
                     )
-                    ObsidianMiniDialTile(
-                        state = ObsidianTileState.NORMAL,
+                    ThemedMiniDialTile(
+                        spec = spec,
+                        state = ThemedTileState.NORMAL,
                         label = strings.stateNormal,
                         modifier = Modifier.weight(1f),
                     )
-                    ObsidianMiniDialTile(
-                        state = ObsidianTileState.CHECK,
+                    ThemedMiniDialTile(
+                        spec = spec,
+                        state = ThemedTileState.CHECK,
                         label = tr("Check", "检查", "檢查"),
                         modifier = Modifier.weight(1f),
                     )
@@ -442,20 +649,21 @@ fun WidgetsPreviewView(
             }
         }
 
-        // --- 2x1 Classic Obsidian Capsule ---
+        // --- 2x1 Classic Capsule ---
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = tr("2×1 Classic Capsule · Pro", "2×1 黑曜石经典胶囊 · Pro", "2×1 黑曜石經典膠囊 · Pro"),
+                    text = tr("2×1 Classic Capsule · Synced to Theme", "2×1 经典胶囊 · 随主题变色", "2×1 經典膠囊 · 隨主題變色"),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                ObsidianClassicCapsulePreview(
+                ThemedClassicCapsulePreview(
+                    spec = spec,
                     isQuiet = previewClassicQuiet,
                     title = if (previewClassicQuiet) strings.stateQuiet else strings.stateNormal,
                     subtitle = if (previewClassicQuiet) {
-                        tr("Priority only", "仅保留重要提醒", "僅保留重要提醒")
+                        tr("Priority", "重要提醒", "重要提醒")
                     } else {
-                        tr("All alerts active", "全部提醒正常", "全部提醒正常")
+                        tr("All on", "全部提醒", "全部提醒")
                     },
                     onClick = { previewClassicQuiet = !previewClassicQuiet },
                 )
@@ -469,14 +677,15 @@ fun WidgetsPreviewView(
             }
         }
 
-        // --- 4x2 Obsidian Dial Control Deck ---
+        // --- 4x2 Control Deck ---
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = tr("4×2 Mode Control Deck · Pro", "4×2 情景控制面板 · Pro", "4×2 情景控制面板 · Pro"),
+                    text = tr("4×2 Mode Control Deck · Synced to Theme", "4×2 情景控制面板 · 随主题变色", "4×2 情景控制面板 · 隨主題變色"),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                ObsidianProfilesDeckPreview(
+                ThemedProfilesDeckPreview(
+                    spec = spec,
                     selectedIndex = previewDeckSelected,
                     quick30mActive = previewDeckQuick30m,
                     headerTitle = when {
@@ -524,10 +733,10 @@ fun WidgetsPreviewView(
                         .clip(RoundedCornerShape(24.dp))
                         .background(
                             Brush.horizontalGradient(
-                                listOf(ObsidianWidgetPalette.QuietShellStart, ObsidianWidgetPalette.QuietShellEnd),
+                                listOf(Color(spec.shellQuietStart), Color(spec.shellQuietEnd)),
                             ),
                         )
-                        .border(1.dp, ObsidianWidgetPalette.SageRim, RoundedCornerShape(24.dp))
+                        .border(1.dp, Color(spec.quietRim), RoundedCornerShape(24.dp))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Row(
@@ -541,18 +750,18 @@ fun WidgetsPreviewView(
                                 .clip(CircleShape)
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(ObsidianWidgetPalette.SubtleMedallionTop, ObsidianWidgetPalette.SubtleMedallionBottom),
+                                        listOf(Color(spec.medallionSubtleTop), Color(spec.medallionSubtleBottom)),
                                     ),
                                 )
-                                .border(1.dp, ObsidianWidgetPalette.SageBorderBright.copy(alpha = 0.6f), CircleShape),
+                                .border(1.dp, Color(spec.quietRimBright).copy(alpha = 0.6f), CircleShape),
                         ) {
-                            QuietieLogoMark(size = 20.dp, tint = ObsidianWidgetPalette.SageMoon)
+                            QuietieLogoMark(size = 20.dp, tint = Color(spec.moonIcon))
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Quietie · ${strings.stateQuiet}",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = ObsidianWidgetPalette.TextPrimary,
+                                color = Color(spec.textPrimary),
                             )
                             Text(
                                 text = tr(
@@ -561,7 +770,7 @@ fun WidgetsPreviewView(
                                     "狀態即時同步 · 下拉通知列即可一鍵切換，無需開啟 App",
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ObsidianWidgetPalette.TextMuted,
+                                color = Color(spec.textMuted),
                             )
                         }
                     }
@@ -571,76 +780,30 @@ fun WidgetsPreviewView(
     }
 }
 
-private enum class ObsidianTileState { QUIET, NORMAL, CHECK }
-
-private object ObsidianWidgetPalette {
-    val QuietShellStart = Color(0xFF1D2820)
-    val QuietShellEnd = Color(0xFF101512)
-    val NormalShellStart = Color(0xFF1B201D)
-    val NormalShellEnd = Color(0xFF111512)
-    val CheckShellStart = Color(0xFF241B12)
-    val CheckShellEnd = Color(0xFF16120E)
-
-    val SageRim = Color(0xFF5D7A60)
-    val SageBorderBright = Color(0xFFB2D3AE)
-    val SageAura = Color(0xFF9AC29C)
-    val NeutralRim = Color(0x30FFFFFF)
-    val AmberRim = Color(0x88E5AD5C)
-
-    val DialBezelTop = Color(0xFF526854)
-    val DialBezelBottom = Color(0xFF1A221C)
-    val DialWellDark = Color(0xFF141C16)
-
-    val SageMedallionTop = Color(0xFFBDD8B8)
-    val SageMedallionBottom = Color(0xFF90B48C)
-    val SubtleMedallionTop = Color(0xFF3C5240)
-    val SubtleMedallionBottom = Color(0xFF233226)
-    val DarkMedallionTop = Color(0xFF292F2B)
-    val DarkMedallionBottom = Color(0xFF171B18)
-
-    val SageMoon = Color(0xFFB9D7B3)
-    val DarkMoon = Color(0xFF151F17)
-    val WarmSun = Color(0xFFF4E5CA)
-    val WarmAmber = Color(0xFFF0B96A)
-
-    val SwitchTrackOn = Color(0xFF49614C)
-    val SwitchTrackOff = Color(0xFF202522)
-    val SwitchThumbOff = Color(0xFF6B726D)
-
-    val ModeBtnActiveTop = Color(0xFF3A523E)
-    val ModeBtnActiveBottom = Color(0xFF243527)
-    val ModeBtnIdleTop = Color(0xFF1E2420)
-    val ModeBtnIdleBottom = Color(0xFF141916)
-
-    val ChipIdle = Color(0xFF222924)
-    val ChipActive = Color(0xFF2D4331)
-
-    val TextPrimary = Color(0xFFF4F6F3)
-    val TextSecondary = Color(0xFFC4CEC5)
-    val TextMuted = Color(0xFF97A399)
-}
+private enum class ThemedTileState { QUIET, NORMAL, CHECK }
 
 @Composable
-private fun ObsidianMiniDialTile(
-    state: ObsidianTileState,
+private fun ThemedMiniDialTile(
+    spec: WidgetThemeSpec,
+    state: ThemedTileState,
     label: String,
     modifier: Modifier = Modifier,
 ) {
     val shellBrush = when (state) {
-        ObsidianTileState.QUIET -> Brush.radialGradient(
-            listOf(Color(0xFF2D4532), Color(0xFF17201A), ObsidianWidgetPalette.QuietShellEnd),
+        ThemedTileState.QUIET -> Brush.radialGradient(
+            listOf(Color(spec.shellQuietStart), Color(spec.shellQuietMid), Color(spec.shellQuietEnd)),
         )
-        ObsidianTileState.NORMAL -> Brush.linearGradient(
-            listOf(ObsidianWidgetPalette.NormalShellStart, ObsidianWidgetPalette.NormalShellEnd),
+        ThemedTileState.NORMAL -> Brush.linearGradient(
+            listOf(Color(spec.shellNormalStart), Color(spec.shellNormalEnd)),
         )
-        ObsidianTileState.CHECK -> Brush.linearGradient(
-            listOf(ObsidianWidgetPalette.CheckShellStart, ObsidianWidgetPalette.CheckShellEnd),
+        ThemedTileState.CHECK -> Brush.linearGradient(
+            listOf(Color(spec.shellCheckStart), Color(spec.shellCheckEnd)),
         )
     }
     val rimColor = when (state) {
-        ObsidianTileState.QUIET -> ObsidianWidgetPalette.SageBorderBright.copy(alpha = 0.55f)
-        ObsidianTileState.NORMAL -> ObsidianWidgetPalette.NeutralRim
-        ObsidianTileState.CHECK -> ObsidianWidgetPalette.AmberRim
+        ThemedTileState.QUIET -> Color(spec.quietRim)
+        ThemedTileState.NORMAL -> Color(spec.normalRim)
+        ThemedTileState.CHECK -> Color(spec.checkRim)
     }
 
     Box(
@@ -648,17 +811,17 @@ private fun ObsidianMiniDialTile(
         modifier = modifier
             .height(104.dp)
             .shadow(
-                elevation = if (state == ObsidianTileState.QUIET) 10.dp else 4.dp,
+                elevation = if (state == ThemedTileState.QUIET) 8.dp else 3.dp,
                 shape = RoundedCornerShape(24.dp),
-                ambientColor = if (state == ObsidianTileState.QUIET) ObsidianWidgetPalette.SageAura else Color.Black,
-                spotColor = if (state == ObsidianTileState.QUIET) ObsidianWidgetPalette.SageAura else Color.Black,
+                ambientColor = if (state == ThemedTileState.QUIET) Color(spec.quietAura) else Color.Black.copy(alpha = 0.2f),
+                spotColor = if (state == ThemedTileState.QUIET) Color(spec.quietAura) else Color.Black.copy(alpha = 0.2f),
             )
             .clip(RoundedCornerShape(24.dp))
             .background(shellBrush)
             .border(1.dp, rimColor, RoundedCornerShape(24.dp))
             .padding(8.dp),
     ) {
-        if (state == ObsidianTileState.QUIET) {
+        if (state == ThemedTileState.QUIET) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -666,10 +829,10 @@ private fun ObsidianMiniDialTile(
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
-                            listOf(ObsidianWidgetPalette.DialBezelTop, ObsidianWidgetPalette.DialBezelBottom),
+                            listOf(Color(spec.dialBezelTop), Color(spec.dialBezelBottom)),
                         ),
                     )
-                    .border(1.dp, ObsidianWidgetPalette.SageBorderBright.copy(alpha = 0.5f), CircleShape)
+                    .border(1.dp, Color(spec.quietRimBright).copy(alpha = 0.65f), CircleShape)
                     .padding(5.dp),
             ) {
                 Column(
@@ -678,27 +841,27 @@ private fun ObsidianMiniDialTile(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
-                        .background(ObsidianWidgetPalette.DialWellDark)
-                        .border(0.75.dp, ObsidianWidgetPalette.SageAura.copy(alpha = 0.25f), CircleShape),
+                        .background(Color(spec.dialWellFill))
+                        .border(0.75.dp, Color(spec.dialWellRim), CircleShape),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DarkMode,
                         contentDescription = label,
-                        tint = ObsidianWidgetPalette.SageMoon,
+                        tint = Color(spec.moonIcon),
                         modifier = Modifier.size(24.dp),
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = ObsidianWidgetPalette.SageMoon,
+                        color = Color(spec.textQuietAccent),
                         maxLines = 1,
                     )
                 }
             }
         } else {
-            val icon = if (state == ObsidianTileState.NORMAL) Icons.Rounded.WbSunny else Icons.Outlined.ErrorOutline
-            val tint = if (state == ObsidianTileState.NORMAL) ObsidianWidgetPalette.WarmSun else ObsidianWidgetPalette.WarmAmber
+            val icon = if (state == ThemedTileState.NORMAL) Icons.Rounded.WbSunny else Icons.Outlined.ErrorOutline
+            val tint = if (state == ThemedTileState.NORMAL) Color(spec.sunIcon) else Color(spec.checkIcon)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -713,7 +876,7 @@ private fun ObsidianMiniDialTile(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = if (state == ObsidianTileState.NORMAL) ObsidianWidgetPalette.TextMuted else ObsidianWidgetPalette.WarmAmber,
+                    color = if (state == ThemedTileState.NORMAL) Color(spec.textSecondary) else Color(spec.textCheck),
                     maxLines = 1,
                 )
             }
@@ -722,18 +885,19 @@ private fun ObsidianMiniDialTile(
 }
 
 @Composable
-private fun ObsidianClassicCapsulePreview(
+private fun ThemedClassicCapsulePreview(
+    spec: WidgetThemeSpec,
     isQuiet: Boolean,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
 ) {
     val shellBrush = if (isQuiet) {
-        Brush.horizontalGradient(listOf(ObsidianWidgetPalette.QuietShellStart, ObsidianWidgetPalette.QuietShellEnd))
+        Brush.horizontalGradient(listOf(Color(spec.shellQuietStart), Color(spec.shellQuietEnd)))
     } else {
-        Brush.horizontalGradient(listOf(ObsidianWidgetPalette.NormalShellStart, ObsidianWidgetPalette.NormalShellEnd))
+        Brush.horizontalGradient(listOf(Color(spec.shellNormalStart), Color(spec.shellNormalEnd)))
     }
-    val rimColor = if (isQuiet) ObsidianWidgetPalette.SageRim else ObsidianWidgetPalette.NeutralRim
+    val rimColor = if (isQuiet) Color(spec.quietRim) else Color(spec.normalRim)
 
     Box(
         modifier = Modifier
@@ -749,7 +913,6 @@ private fun ObsidianClassicCapsulePreview(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Left Circular Medallion
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -758,24 +921,24 @@ private fun ObsidianClassicCapsulePreview(
                     .background(
                         if (isQuiet) {
                             Brush.verticalGradient(
-                                listOf(ObsidianWidgetPalette.SageMedallionTop, ObsidianWidgetPalette.SageMedallionBottom),
+                                listOf(Color(spec.medallionQuietTop), Color(spec.medallionQuietBottom)),
                             )
                         } else {
                             Brush.verticalGradient(
-                                listOf(ObsidianWidgetPalette.DarkMedallionTop, ObsidianWidgetPalette.DarkMedallionBottom),
+                                listOf(Color(spec.medallionNormalTop), Color(spec.medallionNormalBottom)),
                             )
                         },
                     )
                     .border(
                         width = 1.dp,
-                        color = if (isQuiet) Color.White.copy(alpha = 0.35f) else ObsidianWidgetPalette.NeutralRim,
+                        color = if (isQuiet) Color(spec.medallionQuietRim) else Color(spec.normalRim),
                         shape = CircleShape,
                     ),
             ) {
                 Icon(
                     imageVector = if (isQuiet) Icons.Rounded.DarkMode else Icons.Rounded.WbSunny,
                     contentDescription = title,
-                    tint = if (isQuiet) ObsidianWidgetPalette.DarkMoon else ObsidianWidgetPalette.WarmSun,
+                    tint = if (isQuiet) Color(spec.medallionQuietIcon) else Color(spec.sunIcon),
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -786,14 +949,14 @@ private fun ObsidianClassicCapsulePreview(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = ObsidianWidgetPalette.TextPrimary,
+                    color = Color(spec.textPrimary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianWidgetPalette.TextMuted,
+                    color = Color(spec.textMuted),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -801,16 +964,15 @@ private fun ObsidianClassicCapsulePreview(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Right Tactile Pill Toggle
             Box(
                 modifier = Modifier
                     .width(48.dp)
                     .height(28.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isQuiet) ObsidianWidgetPalette.SwitchTrackOn else ObsidianWidgetPalette.SwitchTrackOff)
+                    .background(if (isQuiet) Color(spec.switchTrackOn) else Color(spec.switchTrackOff))
                     .border(
                         width = 1.dp,
-                        color = if (isQuiet) ObsidianWidgetPalette.SageBorderBright.copy(alpha = 0.45f) else ObsidianWidgetPalette.NeutralRim,
+                        color = if (isQuiet) Color(spec.switchTrackOnRim) else Color(spec.switchTrackOffRim),
                         shape = RoundedCornerShape(14.dp),
                     )
                     .padding(3.dp),
@@ -823,11 +985,11 @@ private fun ObsidianClassicCapsulePreview(
                         .background(
                             if (isQuiet) {
                                 Brush.verticalGradient(
-                                    listOf(ObsidianWidgetPalette.SageMedallionTop, ObsidianWidgetPalette.SageMedallionBottom),
+                                    listOf(Color(spec.switchThumbOnTop), Color(spec.switchThumbOnBottom)),
                                 )
                             } else {
                                 Brush.verticalGradient(
-                                    listOf(ObsidianWidgetPalette.SwitchThumbOff, Color(0xFF535955)),
+                                    listOf(Color(spec.switchThumbOffTop), Color(spec.switchThumbOffBottom)),
                                 )
                             },
                         ),
@@ -840,7 +1002,8 @@ private fun ObsidianClassicCapsulePreview(
 }
 
 @Composable
-private fun ObsidianProfilesDeckPreview(
+private fun ThemedProfilesDeckPreview(
+    spec: WidgetThemeSpec,
     selectedIndex: Int,
     quick30mActive: Boolean,
     headerTitle: String,
@@ -853,31 +1016,30 @@ private fun ObsidianProfilesDeckPreview(
 ) {
     val isQuiet = selectedIndex != 0
     val cardBrush = if (isQuiet) {
-        Brush.verticalGradient(listOf(ObsidianWidgetPalette.QuietShellStart, ObsidianWidgetPalette.QuietShellEnd))
+        Brush.verticalGradient(listOf(Color(spec.shellQuietStart), Color(spec.shellQuietEnd)))
     } else {
-        Brush.verticalGradient(listOf(ObsidianWidgetPalette.NormalShellStart, ObsidianWidgetPalette.NormalShellEnd))
+        Brush.verticalGradient(listOf(Color(spec.shellNormalStart), Color(spec.shellNormalEnd)))
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .shadow(
-                elevation = if (isQuiet) 10.dp else 4.dp,
+                elevation = if (isQuiet) 8.dp else 3.dp,
                 shape = RoundedCornerShape(26.dp),
-                ambientColor = if (isQuiet) ObsidianWidgetPalette.SageAura else Color.Black,
-                spotColor = if (isQuiet) ObsidianWidgetPalette.SageAura else Color.Black,
+                ambientColor = if (isQuiet) Color(spec.quietAura) else Color.Black.copy(alpha = 0.18f),
+                spotColor = if (isQuiet) Color(spec.quietAura) else Color.Black.copy(alpha = 0.18f),
             )
             .clip(RoundedCornerShape(26.dp))
             .background(cardBrush)
             .border(
                 width = 1.dp,
-                color = if (isQuiet) ObsidianWidgetPalette.SageRim else ObsidianWidgetPalette.NeutralRim,
+                color = if (isQuiet) Color(spec.quietRim) else Color(spec.normalRim),
                 shape = RoundedCornerShape(26.dp),
             )
             .padding(14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Header row
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
@@ -890,24 +1052,24 @@ private fun ObsidianProfilesDeckPreview(
                         .background(
                             if (isQuiet) {
                                 Brush.verticalGradient(
-                                    listOf(ObsidianWidgetPalette.SubtleMedallionTop, ObsidianWidgetPalette.SubtleMedallionBottom),
+                                    listOf(Color(spec.medallionSubtleTop), Color(spec.medallionSubtleBottom)),
                                 )
                             } else {
                                 Brush.verticalGradient(
-                                    listOf(ObsidianWidgetPalette.DarkMedallionTop, ObsidianWidgetPalette.DarkMedallionBottom),
+                                    listOf(Color(spec.medallionNormalTop), Color(spec.medallionNormalBottom)),
                                 )
                             },
                         )
                         .border(
                             width = 1.dp,
-                            color = if (isQuiet) ObsidianWidgetPalette.SageBorderBright.copy(alpha = 0.55f) else ObsidianWidgetPalette.NeutralRim,
+                            color = if (isQuiet) Color(spec.quietRimBright).copy(alpha = 0.65f) else Color(spec.normalRim),
                             shape = CircleShape,
                         ),
                 ) {
                     Icon(
                         imageVector = if (isQuiet) Icons.Rounded.DarkMode else Icons.Rounded.WbSunny,
                         contentDescription = headerTitle,
-                        tint = if (isQuiet) ObsidianWidgetPalette.SageMoon else ObsidianWidgetPalette.WarmSun,
+                        tint = if (isQuiet) Color(spec.moonIcon) else Color(spec.sunIcon),
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -917,7 +1079,7 @@ private fun ObsidianProfilesDeckPreview(
                 Text(
                     text = headerTitle,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = ObsidianWidgetPalette.TextPrimary,
+                    color = Color(spec.textPrimary),
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -927,10 +1089,10 @@ private fun ObsidianProfilesDeckPreview(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (quick30mActive) ObsidianWidgetPalette.ChipActive else ObsidianWidgetPalette.ChipIdle)
+                        .background(if (quick30mActive) Color(spec.chipActiveFill) else Color(spec.chipIdleFill))
                         .border(
                             width = 1.dp,
-                            color = if (quick30mActive) ObsidianWidgetPalette.SageBorderBright.copy(alpha = 0.7f) else ObsidianWidgetPalette.NeutralRim,
+                            color = if (quick30mActive) Color(spec.chipActiveRim) else Color(spec.chipIdleRim),
                             shape = RoundedCornerShape(16.dp),
                         )
                         .clickable(onClick = onToggleQuick30m)
@@ -939,13 +1101,12 @@ private fun ObsidianProfilesDeckPreview(
                     Text(
                         text = quickChipText,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (quick30mActive) ObsidianWidgetPalette.SageMoon else ObsidianWidgetPalette.TextSecondary,
+                        color = if (quick30mActive) Color(spec.chipActiveText) else Color(spec.chipIdleText),
                         maxLines = 1,
                     )
                 }
             }
 
-            // Bottom 3 sculpted mode cards
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -959,14 +1120,13 @@ private fun ObsidianProfilesDeckPreview(
                     val active = selectedIndex == idx
                     val isNormalBtn = idx == 0
                     val activeBg = if (isNormalBtn) {
-                        Brush.verticalGradient(listOf(Color(0xFF323631), Color(0xFF212421)))
+                        Brush.verticalGradient(listOf(Color(spec.cardNormalActiveTop), Color(spec.cardNormalActiveBottom)))
                     } else {
-                        Brush.verticalGradient(
-                            listOf(ObsidianWidgetPalette.ModeBtnActiveTop, ObsidianWidgetPalette.ModeBtnActiveBottom),
-                        )
+                        Brush.verticalGradient(listOf(Color(spec.cardActiveTop), Color(spec.cardActiveBottom)))
                     }
-                    val activeBorder = if (isNormalBtn) Color(0xFFDDD4C0) else ObsidianWidgetPalette.SageBorderBright
-                    val activeTint = if (isNormalBtn) ObsidianWidgetPalette.WarmSun else ObsidianWidgetPalette.SageMoon
+                    val activeBorder = if (isNormalBtn) Color(spec.cardNormalActiveRim) else Color(spec.cardActiveRim)
+                    val activeTint = if (isNormalBtn) Color(spec.cardNormalActiveIcon) else Color(spec.cardActiveIcon)
+                    val activeTextColor = if (isNormalBtn) Color(spec.cardNormalActiveText) else Color(spec.cardActiveText)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -978,13 +1138,13 @@ private fun ObsidianProfilesDeckPreview(
                                     activeBg
                                 } else {
                                     Brush.verticalGradient(
-                                        listOf(ObsidianWidgetPalette.ModeBtnIdleTop, ObsidianWidgetPalette.ModeBtnIdleBottom),
+                                        listOf(Color(spec.cardIdleTop), Color(spec.cardIdleBottom)),
                                     )
                                 },
                             )
                             .border(
                                 width = if (active) 1.5.dp else 1.dp,
-                                color = if (active) activeBorder else ObsidianWidgetPalette.NeutralRim,
+                                color = if (active) activeBorder else Color(spec.cardIdleRim),
                                 shape = RoundedCornerShape(16.dp),
                             )
                             .clickable { onSelectMode(idx) },
@@ -996,14 +1156,14 @@ private fun ObsidianProfilesDeckPreview(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = label,
-                                tint = if (active) activeTint else ObsidianWidgetPalette.TextSecondary,
+                                tint = if (active) activeTint else Color(spec.cardIdleIcon),
                                 modifier = Modifier.size(23.dp),
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (active) ObsidianWidgetPalette.TextPrimary else ObsidianWidgetPalette.TextSecondary,
+                                color = if (active) activeTextColor else Color(spec.cardIdleText),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1034,10 +1194,12 @@ fun WidgetConfigureView(
         else -> en
     }
 
-    val options = remember(profiles) {
-        profiles.filterNot { it.isReadOnly }.map { it.name }.ifEmpty { listOf("Quiet") }
+    val options = remember(profiles, language) {
+        profiles.filterNot { it.isReadOnly }
+            .map { it.id to QuietieLocalization.profileName(it.id, it.name, language) }
+            .ifEmpty { listOf("quiet" to QuietieLocalization.profileName("quiet", "Quiet", language)) }
     }
-    var selectedProfile by remember(options) { mutableStateOf(options.first()) }
+    var selectedProfile by remember(options) { mutableStateOf(options.first().first) }
     val durations = listOf(
         tr("Until I turn it off", "直到我手动关闭", "直到我手動關閉"),
         tr("30 minutes", "30 分钟", "30 分鐘"),
@@ -1058,18 +1220,18 @@ fun WidgetConfigureView(
             Spacer(modifier = Modifier.height(8.dp))
             QuietieCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    options.forEachIndexed { idx, name ->
+                    options.forEachIndexed { idx, (id, displayName) ->
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 52.dp)
-                                .clickable { selectedProfile = name },
+                                .clickable { selectedProfile = id },
                         ) {
-                            Text(name, style = MaterialTheme.typography.bodyLarge)
-                            if (selectedProfile == name) {
-                                Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = extra.primaryButtonBg)
+                            Text(displayName, style = MaterialTheme.typography.bodyLarge)
+                            if (selectedProfile == id) {
+                                Icon(Icons.Outlined.Check, contentDescription = tr("Selected", "已选中", "已選中"), tint = extra.primaryButtonBg)
                             }
                         }
                         if (idx < options.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
@@ -1094,7 +1256,7 @@ fun WidgetConfigureView(
                         ) {
                             Text(d, style = MaterialTheme.typography.bodyLarge)
                             if (durationIdx == idx) {
-                                Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = extra.primaryButtonBg)
+                                Icon(Icons.Outlined.Check, contentDescription = tr("Selected", "已选", "已選"), tint = extra.primaryButtonBg)
                             }
                         }
                         if (idx < durations.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
@@ -1409,8 +1571,20 @@ fun SoundsHubView(
             val itemKey = "$tab:$name"
             val isPlaying = playingKey == itemKey
             val isProItem = desc.contains("Pro", ignoreCase = true)
-            val cleanDesc = desc
+            val displayName = if (tab == 2) {
+                QuietieLocalization.hapticName(name, language)
+            } else {
+                QuietieLocalization.soundName(name, language)
+            }
+            val localizedDesc = when (tab) {
+                0 -> QuietieLocalization.soundDescription(name, isRingtone = false, fallbackEn = desc, lang = language)
+                1 -> QuietieLocalization.soundDescription(name, isRingtone = true, fallbackEn = desc, lang = language)
+                else -> QuietieLocalization.hapticDescription(name, fallbackEn = desc, lang = language)
+            }
+            val cleanDesc = localizedDesc
                 .replace(" · Free", "")
+                .replace(" · 免费", "")
+                .replace(" · 免費", "")
                 .replace(" · Pro", "")
                 .trim()
             val playingLabel = if (tab == 2) {
@@ -1451,7 +1625,11 @@ fun SoundsHubView(
                                 tab == 2 -> Icons.Outlined.Vibration
                                 else -> Icons.Outlined.PlayArrow
                             },
-                            contentDescription = if (isPlaying) "Stop $name" else "Preview $name",
+                            contentDescription = if (isPlaying) {
+                                tr("Stop $displayName", "停止 $displayName", "停止 $displayName")
+                            } else {
+                                tr("Preview $displayName", "试听 $displayName", "試聽 $displayName")
+                            },
                             tint = if (isPlaying) extra.primaryButtonText else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1459,7 +1637,7 @@ fun SoundsHubView(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = name,
+                            text = displayName,
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Medium,
                             ),

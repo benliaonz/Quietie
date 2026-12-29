@@ -91,6 +91,9 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     val userPrefs: StateFlow<QuietieUserPreferences> = coordinator.stateStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QuietieUserPreferences())
 
+    private val _prefsLoaded = MutableStateFlow(false)
+    val prefsLoaded: StateFlow<Boolean> = _prefsLoaded.asStateFlow()
+
     private val _pendingRemovedAppIds = MutableStateFlow<Set<String>>(emptySet())
     private val _pendingRemovedPersonIds = MutableStateFlow<Set<String>>(emptySet())
 
@@ -218,6 +221,8 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             seedBuiltInDataIfFirstLaunch()
             val initPrefs = coordinator.stateStore.readPreferences()
             QuietieWidgetLocale.saveLanguageCode(getApplication(), initPrefs.languageCode)
+            QuietieWidgetLocale.saveThemeModeName(getApplication(), initPrefs.themeModeName)
+            _prefsLoaded.value = true
             restorePersistedPermissionHandoff()
             loadLauncherApps()
             coordinator.reconcileSchedulesAndOverride()
@@ -359,21 +364,15 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                     },
                 )
             }
-            val existingContacts = db.managedContactDao().getAllOnce()
-            val legacyDefaultIds = setOf("emma", "mum", "peter")
-            if (existingContacts.isEmpty() || existingContacts.map { it.contactId }.toSet() == legacyDefaultIds) {
-                if (existingContacts.isNotEmpty()) {
-                    db.managedContactDao().deleteById("mum")
-                    db.managedContactDao().deleteById("peter")
-                }
-                db.managedContactDao().upsertAll(
-                    QuietiePreviewFixtures.initialPeople.mapIndexed { idx, p ->
-                        p.toEntity(sortOrder = idx)
-                    },
-                )
-            }
             coordinator.stateStore.updatePreferences { it.copy(initialSeedDone = true) }
         }
+
+        // Clean up any legacy pre-seeded dummy contacts so only real user-picked contacts appear
+        val legacyDummyContactIds = setOf("emma", "liam", "sophia", "noah", "mum", "peter", "dad", "alex", "sarah")
+        val existingContacts = db.managedContactDao().getAllOnce()
+        existingContacts
+            .filter { it.contactId in legacyDummyContactIds }
+            .forEach { dummy -> db.managedContactDao().deleteById(dummy.contactId) }
 
         db.profileDao().getAllOnce().firstOrNull { it.id == "quiet" }?.let { quiet ->
             _otherAppsPolicy.value = runCatching { OtherRulePolicy.valueOf(quiet.otherAppsPolicy) }
@@ -438,6 +437,19 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         _functionalCheckResult.value = null
     }
 
+    fun cancelPendingPermissionVerification() {
+        resumeVerificationJob?.cancel()
+        _requestingPermission.value = null
+        _verifyingPermission.value = null
+        _dndRecoveryNeeded.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(awaitingPermissionName = null, awaitingPermissionSinceMillis = 0L)
+            }
+            refreshProbesInternal()
+        }
+    }
+
     /**
      * Marks a permission as REQUESTING (persisted across ColorOS/Android process death)
      * and resolves the shortest supported Android 15+ route.
@@ -478,6 +490,14 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             refreshProbesInternal()
         }
         return coordinator.intentRouter.resolveQuietieZenRuleRoute(liveState.value.ownedZenRuleId)
+    }
+
+    fun setOnboardingLanguageChosen(chosen: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(onboardingLanguageChosen = chosen)
+            }
+        }
     }
 
     /**
@@ -534,6 +554,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             coordinator.stateStore.updatePreferences {
                 it.copy(
+                    onboardingLanguageChosen = true,
                     onboardingCompleted = true,
                     onboardingStageName = OnboardingStage.COMPLETED.name,
                     onboardingPaused = false,
@@ -564,6 +585,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             coordinator.stateStore.updatePreferences {
                 it.copy(
+                    onboardingLanguageChosen = false,
                     onboardingCompleted = false,
                     onboardingPaused = false,
                     onboardingStageName = OnboardingStage.WELCOME.name,
@@ -654,8 +676,8 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 // Brief OEM-resilient retry poll (e.g., OPPO ColorOS propagation delay after Settings toggle)
                 val dndGranted = withContext(Dispatchers.IO) {
                     DndReturnHandoffCodec.pollUntilGranted(
-                        maxAttempts = 5,
-                        retryDelayMs = 300L,
+                        maxAttempts = 3,
+                        retryDelayMs = 200L,
                     ) {
                         coordinator.syncWithSystemDndState()
                         coordinator.dndAdapter.isPolicyAccessGranted()
@@ -663,14 +685,14 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 if (!dndGranted) {
+                    _verifyingPermission.value = null
+                    _dndRecoveryNeeded.value = true
                     withContext(Dispatchers.IO) {
                         coordinator.stateStore.updatePreferences {
                             it.copy(dndRetryCount = it.dndRetryCount + 1)
                         }
                         refreshProbesInternal()
                     }
-                    _verifyingPermission.value = null
-                    _dndRecoveryNeeded.value = true
                     onDndRecoveryNeeded()
                     return@launch
                 }
@@ -881,6 +903,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setThemeMode(mode: QuietieThemeMode) {
+        QuietieWidgetLocale.saveThemeModeName(getApplication(), mode.name)
         viewModelScope.launch(Dispatchers.IO) {
             coordinator.stateStore.updatePreferences {
                 it.copy(
@@ -888,12 +911,23 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                     followSystemDark = false,
                 )
             }
+            coordinator.syncExternalSurfaces(coordinator.stateStore.readSnapshot())
+        }
+    }
+
+    fun syncWidgetTheme(effectiveMode: QuietieThemeMode) {
+        val prev = QuietieWidgetLocale.resolveThemeMode(getApplication())
+        if (prev == effectiveMode) return
+        QuietieWidgetLocale.saveThemeModeName(getApplication(), effectiveMode.name)
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.syncExternalSurfaces(coordinator.stateStore.readSnapshot())
         }
     }
 
     fun setFollowSystemDark(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             coordinator.stateStore.updatePreferences { it.copy(followSystemDark = enabled) }
+            coordinator.syncExternalSurfaces(coordinator.stateStore.readSnapshot())
         }
     }
 
@@ -1295,7 +1329,18 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             val picked = coordinator.appsContactsAdapter.resolvePickedContact(uri) ?: return@launch
             _pendingRemovedPersonIds.update { it - picked.lookupUriString }
             val existing = db.managedContactDao().getAllOnce()
-            if (existing.any { it.contactId == picked.lookupUriString }) return@launch
+            val duplicate = existing.firstOrNull { it.contactId == picked.lookupUriString }
+            if (duplicate != null) {
+                if (duplicate.avatarPath.isNullOrBlank() && !picked.avatarPath.isNullOrBlank()) {
+                    db.managedContactDao().upsert(
+                        duplicate.copy(
+                            avatarPath = picked.avatarPath,
+                            revision = duplicate.revision + 1,
+                        ),
+                    )
+                }
+                return@launch
+            }
             val isPro = evaluateEntitlement().hasProAccess
             val pause = !isPro && existing.count { !it.pausedByFreeCap } >= FreeTierCapEngine.FREE_MAX_PEOPLE
             db.managedContactDao().upsert(
@@ -1314,14 +1359,159 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                     overrideSoundSettings = false,
                     priorityLevel = 0.42f,
                     hasActiveIndicator = true,
+                    avatarPath = picked.avatarPath,
+                    systemContactName = picked.displayName,
                 ),
             )
             coordinator.refreshActiveDndPolicyIfQuiet()
             coordinator.appendLog(
                 category = "CONTACTS",
                 targetLabel = picked.displayName,
-                statusBadge = if (picked.phoneNumber.isNotBlank()) "Picked + Number" else "Picked (0 perm)",
-                summary = "Added contact via zero-permission Android picker (hasPhone=${picked.phoneNumber.isNotBlank()}, Starred=${picked.isStarred}).",
+                statusBadge = if (picked.avatarPath != null) "Picked + Photo" else if (picked.phoneNumber.isNotBlank()) "Picked + Number" else "Picked (0 perm)",
+                summary = "Added contact via zero-permission Android picker (hasPhone=${picked.phoneNumber.isNotBlank()}, hasPhoto=${picked.avatarPath != null}, Starred=${picked.isStarred}).",
+            )
+        }
+    }
+
+    fun updatePersonAvatarFromPhotoUri(
+        personId: String,
+        photoUri: Uri,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId }
+            if (existing == null) {
+                withContext(Dispatchers.Main) { onComplete(false) }
+                return@launch
+            }
+            val savedPath = coordinator.appsContactsAdapter.avatarStore.saveFromContentUri(
+                uri = photoUri,
+                contactId = personId,
+                oldAvatarPath = existing.avatarPath,
+            )
+            if (savedPath != null) {
+                db.managedContactDao().upsert(
+                    existing.copy(
+                        avatarPath = savedPath,
+                        revision = existing.revision + 1,
+                    ),
+                )
+                coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+            }
+            withContext(Dispatchers.Main) { onComplete(savedPath != null) }
+        }
+    }
+
+    fun isReadContactsGranted(): Boolean = coordinator.appsContactsAdapter.isReadContactsGranted()
+
+    fun trySilentSyncPersonAvatar(
+        personId: String,
+        onResult: (Boolean) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId }
+            if (existing == null) {
+                withContext(Dispatchers.Main) { onResult(false) }
+                return@launch
+            }
+            val savedPath = coordinator.appsContactsAdapter.trySilentSyncContactPhoto(
+                contactId = existing.contactId,
+                phoneNumber = existing.phoneNumber,
+                displayName = existing.systemContactName.ifBlank { existing.displayName },
+                oldAvatarPath = existing.avatarPath,
+            )
+            if (savedPath != null) {
+                db.managedContactDao().upsert(
+                    existing.copy(
+                        avatarPath = savedPath,
+                        revision = existing.revision + 1,
+                    ),
+                )
+                coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+            }
+            withContext(Dispatchers.Main) { onResult(savedPath != null) }
+        }
+    }
+
+    fun backfillMissingContactAvatars() {
+        if (!coordinator.appsContactsAdapter.isReadContactsGranted()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val all = db.managedContactDao().getAllOnce()
+            all.filter { it.avatarPath.isNullOrBlank() && it.avatarTintKey == null }.forEach { contact ->
+                val syncedPath = coordinator.appsContactsAdapter.trySilentSyncContactPhoto(
+                    contactId = contact.contactId,
+                    phoneNumber = contact.phoneNumber,
+                    displayName = contact.systemContactName.ifBlank { contact.displayName },
+                    oldAvatarPath = null,
+                )
+                if (syncedPath != null) {
+                    db.managedContactDao().upsert(
+                        contact.copy(
+                            avatarPath = syncedPath,
+                            revision = contact.revision + 1,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncPersonAvatarFromPickedContactUri(
+        personId: String,
+        pickedContactUri: Uri,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId }
+            if (existing == null) {
+                withContext(Dispatchers.Main) { onResult(false) }
+                return@launch
+            }
+            val savedPath = coordinator.appsContactsAdapter.extractPhotoFromPickedContactUri(
+                pickedContactUri = pickedContactUri,
+                targetContactId = existing.contactId,
+                oldAvatarPath = existing.avatarPath,
+            )
+            if (savedPath != null) {
+                db.managedContactDao().upsert(
+                    existing.copy(
+                        avatarPath = savedPath,
+                        revision = existing.revision + 1,
+                    ),
+                )
+                coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+            }
+            withContext(Dispatchers.Main) { onResult(savedPath != null) }
+        }
+    }
+
+    fun removePersonAvatar(personId: String) {
+        coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
+            coordinator.appsContactsAdapter.avatarStore.deleteAvatarFile(existing.avatarPath)
+            db.managedContactDao().upsert(
+                existing.copy(
+                    avatarPath = null,
+                    revision = existing.revision + 1,
+                ),
+            )
+        }
+    }
+
+    fun updatePersonMonogramTone(personId: String, tintKey: String) {
+        coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
+            if (!existing.avatarPath.isNullOrBlank()) {
+                coordinator.appsContactsAdapter.avatarStore.deleteAvatarFile(existing.avatarPath)
+            }
+            db.managedContactDao().upsert(
+                existing.copy(
+                    avatarPath = null,
+                    avatarTintKey = tintKey,
+                    revision = existing.revision + 1,
+                ),
             )
         }
     }
@@ -1399,7 +1589,87 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     fun updatePersonRingtone(personId: String, ringtoneName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
-            db.managedContactDao().upsert(existing.copy(ringtoneName = ringtoneName))
+            db.managedContactDao().upsert(existing.copy(ringtoneName = ringtoneName, revision = existing.revision + 1))
+        }
+    }
+
+    fun updatePersonProfile(
+        personId: String,
+        displayName: String,
+        phoneNumber: String,
+        secondaryPhoneNumber: String,
+        relationshipTag: String,
+        personalNote: String,
+    ) {
+        val cleanName = displayName.trim()
+        val cleanPhone = phoneNumber.trim()
+        val cleanSecondary = secondaryPhoneNumber.trim()
+        val cleanTag = relationshipTag.trim()
+        val cleanNote = personalNote.trim()
+        coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
+            val finalName = cleanName.ifEmpty { existing.displayName }
+            val preservedSystemName = existing.systemContactName.ifBlank { existing.displayName }
+            db.managedContactDao().upsert(
+                existing.copy(
+                    displayName = finalName,
+                    initial = finalName.firstOrNull()?.uppercase() ?: existing.initial,
+                    phoneNumber = cleanPhone,
+                    systemContactName = preservedSystemName,
+                    secondaryPhoneNumber = cleanSecondary,
+                    relationshipTag = cleanTag,
+                    personalNote = cleanNote,
+                    revision = existing.revision + 1,
+                ),
+            )
+            coordinator.appendLog(
+                category = "CONTACTS",
+                targetLabel = finalName,
+                statusBadge = "Profile Updated",
+                summary = "Updated local contact profile (tag=${cleanTag.ifEmpty { "none" }}, hasBackupPhone=${cleanSecondary.isNotEmpty()}).",
+            )
+        }
+    }
+
+    fun togglePersonRepeatCaller(personId: String) {
+        coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.managedContactDao().getAllOnce().firstOrNull { it.contactId == personId } ?: return@launch
+            db.managedContactDao().upsert(
+                existing.copy(
+                    repeatCallerBreakthrough = !existing.repeatCallerBreakthrough,
+                    revision = existing.revision + 1,
+                ),
+            )
+        }
+    }
+
+    fun previewPersonAlert(
+        person: PreviewPersonRule,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        val shouldRing = person.behavior == AlertBehavior.RING ||
+            (person.behavior == AlertBehavior.DEFAULT && person.isVip)
+        when {
+            shouldRing -> {
+                previewSoundAsync(
+                    name = person.ringtoneName,
+                    isRingtone = true,
+                    onResult = { res -> onComplete(res.started) },
+                )
+            }
+            person.behavior == AlertBehavior.VIBRATE -> {
+                previewHapticAsync(
+                    pattern = HapticPatternSpec.fromDisplayName(person.hapticLabel),
+                    onResult = { res -> onComplete(res.started) },
+                )
+            }
+            else -> {
+                stopAudioHaptics()
+                coordinator.audioHapticAdapter.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK)
+                onComplete(false)
+            }
         }
     }
 
@@ -1757,6 +2027,13 @@ private fun ManagedContactEntity.toUiModel(): PreviewPersonRule = PreviewPersonR
     overrideSoundSettings = overrideSoundSettings,
     priorityLevel = priorityLevel,
     hasActiveIndicator = hasActiveIndicator,
+    avatarPath = avatarPath,
+    avatarTintKey = avatarTintKey,
+    systemContactName = systemContactName,
+    secondaryPhoneNumber = secondaryPhoneNumber,
+    relationshipTag = relationshipTag,
+    personalNote = personalNote,
+    repeatCallerBreakthrough = repeatCallerBreakthrough,
 )
 
 private fun PreviewPersonRule.toEntity(sortOrder: Int): ManagedContactEntity = ManagedContactEntity(
@@ -1774,6 +2051,13 @@ private fun PreviewPersonRule.toEntity(sortOrder: Int): ManagedContactEntity = M
     overrideSoundSettings = overrideSoundSettings,
     priorityLevel = priorityLevel,
     hasActiveIndicator = hasActiveIndicator,
+    avatarPath = avatarPath,
+    avatarTintKey = avatarTintKey,
+    systemContactName = systemContactName.ifBlank { name },
+    secondaryPhoneNumber = secondaryPhoneNumber,
+    relationshipTag = relationshipTag,
+    personalNote = personalNote,
+    repeatCallerBreakthrough = repeatCallerBreakthrough,
 )
 
 private fun ProfileEntity.toUiModel(): PreviewProfile = PreviewProfile(

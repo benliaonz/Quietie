@@ -45,7 +45,7 @@ On Android 15+ (API 35+), apps targeting API 35+ are restricted from modifying g
 
 ## 3. Zero-Permission Contacts & Play Policy Compliance
 
-- `READ_CONTACTS` removed from `AndroidManifest.xml`; contacts are selected via `Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)`.
+- Primary contact selection uses the zero-permission picker (`Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)`). `READ_CONTACTS` remains declared in `AndroidManifest.xml` strictly as an optional, on-demand permission requested **only** when a user explicitly taps *Sync from Contacts* inside Contact Profile Studio to refresh an avatar photo.
 - `ROLE_CALL_SCREENING` requested via native `RoleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)`.
 - Installed launcher apps queried cleanly via Manifest `<queries>` (`ACTION_MAIN` + `CATEGORY_LAUNCHER`).
 - Zero `QUERY_ALL_PACKAGES`, zero `READ_CALL_LOG`, zero `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, zero `INTERNET`.

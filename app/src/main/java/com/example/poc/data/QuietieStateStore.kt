@@ -30,12 +30,16 @@ data class QuietieLiveState(
     val lastStatusNote: String = "Ready · Local only",
     val preQuietRingerModeLabel: String? = null,
     val preQuietRingVolumePercent: Int? = null,
+    val preQuietVerifiedOutsideDnd: Boolean = false,
+    val lastKnownNormalVolumePercent: Int? = null,
+    val lastQuietDisabledEpochMillis: Long = 0L,
 )
 
 data class QuietieUserPreferences(
     val themeModeName: String = "ZEN",
     val followSystemDark: Boolean = false,
-    val languageCode: String = "EN",
+    val languageCode: String = defaultLanguageCodeForSystemLocale(),
+    val onboardingLanguageChosen: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val onboardingStageName: String = OnboardingStage.WELCOME.name,
     val onboardingPaused: Boolean = false,
@@ -56,6 +60,17 @@ data class QuietieUserPreferences(
     val pendingDndActionEncoded: String? = null,
 )
 
+fun defaultLanguageCodeForSystemLocale(locale: java.util.Locale = java.util.Locale.getDefault()): String {
+    if (!locale.language.equals("zh", ignoreCase = true)) return "EN"
+    val script = locale.script
+    val country = locale.country.uppercase(java.util.Locale.ROOT)
+    return if (script.equals("Hant", ignoreCase = true) || country in setOf("TW", "HK", "MO")) {
+        "ZH_TW"
+    } else {
+        "ZH_CN"
+    }
+}
+
 /**
  * Single local source of truth shared by Home UI, 1x1 / 2x1 / 4x2 Widgets,
  * Quick Settings Tile, NotificationListenerService, Permission Verification Gate,
@@ -74,11 +89,15 @@ class QuietieStateStore(private val context: Context) {
         val LAST_STATUS_NOTE = stringPreferencesKey("last_status_note")
         val PRE_QUIET_RINGER_MODE = stringPreferencesKey("pre_quiet_ringer_mode")
         val PRE_QUIET_RING_VOLUME = intPreferencesKey("pre_quiet_ring_volume")
+        val PRE_QUIET_VERIFIED_OUTSIDE_DND = booleanPreferencesKey("pre_quiet_verified_outside_dnd")
+        val LAST_KNOWN_NORMAL_VOLUME = intPreferencesKey("last_known_normal_volume")
+        val LAST_QUIET_DISABLED_AT = longPreferencesKey("last_quiet_disabled_epoch_millis")
 
         // Stage C & V1.2 user preferences, PVG history, and onboarding progress
         val THEME_MODE = stringPreferencesKey("pref_theme_mode")
         val FOLLOW_SYSTEM_DARK = booleanPreferencesKey("pref_follow_system_dark")
         val LANGUAGE_CODE = stringPreferencesKey("pref_language_code")
+        val ONBOARDING_LANGUAGE_CHOSEN = booleanPreferencesKey("pref_onboarding_language_chosen")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("pref_onboarding_completed")
         val ONBOARDING_STAGE = stringPreferencesKey("pref_onboarding_stage")
         val ONBOARDING_PAUSED = booleanPreferencesKey("pref_onboarding_paused")
@@ -152,6 +171,16 @@ class QuietieStateStore(private val context: Context) {
             } else {
                 prefs.remove(Keys.PRE_QUIET_RING_VOLUME)
             }
+            prefs[Keys.PRE_QUIET_VERIFIED_OUTSIDE_DND] = next.preQuietVerifiedOutsideDnd
+            val lastNormalVol = next.lastKnownNormalVolumePercent
+            if (lastNormalVol != null && lastNormalVol > 0) {
+                prefs[Keys.LAST_KNOWN_NORMAL_VOLUME] = lastNormalVol
+            }
+            if (next.lastQuietDisabledEpochMillis > 0L) {
+                prefs[Keys.LAST_QUIET_DISABLED_AT] = next.lastQuietDisabledEpochMillis
+            } else {
+                prefs.remove(Keys.LAST_QUIET_DISABLED_AT)
+            }
         }
         return result
     }
@@ -165,6 +194,7 @@ class QuietieStateStore(private val context: Context) {
             prefs[Keys.THEME_MODE] = next.themeModeName
             prefs[Keys.FOLLOW_SYSTEM_DARK] = next.followSystemDark
             prefs[Keys.LANGUAGE_CODE] = next.languageCode
+            prefs[Keys.ONBOARDING_LANGUAGE_CHOSEN] = next.onboardingLanguageChosen
             prefs[Keys.ONBOARDING_COMPLETED] = next.onboardingCompleted
             prefs[Keys.ONBOARDING_STAGE] = next.onboardingStageName
             prefs[Keys.ONBOARDING_PAUSED] = next.onboardingPaused
@@ -216,16 +246,21 @@ class QuietieStateStore(private val context: Context) {
             lastStatusNote = prefs[Keys.LAST_STATUS_NOTE] ?: "Ready · Local only",
             preQuietRingerModeLabel = prefs[Keys.PRE_QUIET_RINGER_MODE]?.takeIf { it.isNotBlank() },
             preQuietRingVolumePercent = prefs[Keys.PRE_QUIET_RING_VOLUME],
+            preQuietVerifiedOutsideDnd = prefs[Keys.PRE_QUIET_VERIFIED_OUTSIDE_DND] ?: false,
+            lastKnownNormalVolumePercent = prefs[Keys.LAST_KNOWN_NORMAL_VOLUME]?.takeIf { it > 0 },
+            lastQuietDisabledEpochMillis = prefs[Keys.LAST_QUIET_DISABLED_AT] ?: 0L,
         )
     }
 
     private fun parseUserPreferences(prefs: Preferences): QuietieUserPreferences {
         val initialSeedDone = prefs[Keys.INITIAL_SEED_DONE] ?: false
         val onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: initialSeedDone
+        val onboardingLanguageChosen = prefs[Keys.ONBOARDING_LANGUAGE_CHOSEN] ?: onboardingCompleted
         return QuietieUserPreferences(
             themeModeName = prefs[Keys.THEME_MODE] ?: "ZEN",
             followSystemDark = prefs[Keys.FOLLOW_SYSTEM_DARK] ?: false,
-            languageCode = prefs[Keys.LANGUAGE_CODE] ?: "EN",
+            languageCode = prefs[Keys.LANGUAGE_CODE] ?: defaultLanguageCodeForSystemLocale(),
+            onboardingLanguageChosen = onboardingLanguageChosen,
             onboardingCompleted = onboardingCompleted,
             onboardingStageName = prefs[Keys.ONBOARDING_STAGE] ?: OnboardingStage.WELCOME.name,
             onboardingPaused = prefs[Keys.ONBOARDING_PAUSED] ?: false,

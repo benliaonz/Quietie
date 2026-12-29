@@ -101,10 +101,17 @@ fun DndPermissionGateSheet(
 ) {
     val extra = LocalQuietieColors.current
     val haptic = LocalHapticFeedback.current
-    val oemSpec = remember(oemFamily, dndRecord.state) {
-        DeviceCompatibilityAdvisor.guidanceFor(
+    val lang = LocalQuietieLanguage.current
+    val dndCopy = remember(dndRecord, lang) { QuietieLocalization.permissionRecord(dndRecord, lang) }
+    val oemSpec = remember(oemFamily, dndRecord.state, lang) {
+        QuietieLocalization.oemGuidance(
             permission = ManagedPermission.DND_CORE,
-            oemFamily = oemFamily,
+            base = DeviceCompatibilityAdvisor.guidanceFor(
+                permission = ManagedPermission.DND_CORE,
+                oemFamily = oemFamily,
+            ),
+            showBackgroundTip = false,
+            lang = lang,
         )
     }
     var showOemGuide by remember(dndRecord.state, dndRecord.retryCount) {
@@ -174,7 +181,7 @@ fun DndPermissionGateSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        LayeredVerificationPills(layers = dndRecord.layers)
+                        LayeredVerificationPills(layers = dndRecord.layers, localizedCopy = dndCopy)
                     }
                 }
 
@@ -207,7 +214,7 @@ fun DndPermissionGateSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = "Verified",
+                                contentDescription = tr("Verified", "已验证", "已驗證"),
                                 tint = extra.primaryButtonBg,
                                 modifier = Modifier.size(32.dp),
                             )
@@ -222,7 +229,7 @@ fun DndPermissionGateSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = extra.primaryButtonBg,
                         )
-                        LayeredVerificationPills(layers = dndRecord.layers)
+                        LayeredVerificationPills(layers = dndRecord.layers, localizedCopy = dndCopy)
                         QuietiePillButton(
                             text = strings.done,
                             style = QuietieButtonStyle.SECONDARY,
@@ -237,7 +244,7 @@ fun DndPermissionGateSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.Tune,
-                            contentDescription = "Rule paused",
+                            contentDescription = tr("Rule paused", "规则已暂停", "規則已暫停"),
                             tint = extra.attentionBannerTitle,
                             modifier = Modifier.size(26.dp),
                         )
@@ -252,7 +259,7 @@ fun DndPermissionGateSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    LayeredVerificationPills(layers = dndRecord.layers)
+                    LayeredVerificationPills(layers = dndRecord.layers, localizedCopy = dndCopy)
                     QuietiePillButton(
                         text = strings.reEnableQuietRuleButton,
                         onClick = onRepairDndRule,
@@ -280,34 +287,34 @@ fun DndPermissionGateSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.ErrorOutline,
-                            contentDescription = "Check required",
+                            contentDescription = tr("Check required", "需要检查", "需要檢查"),
                             tint = extra.attentionBannerTitle,
                             modifier = Modifier.size(26.dp),
                         )
                         Text(
                             text = if (dndRecord.state == PermissionState.FUNCTIONAL_FAILURE) {
-                                "Quiet rule check needs attention"
+                                tr("Quiet rule check needs attention", "安静规则核验需处理", "安靜規則核驗需處理")
                             } else {
-                                "Confirm Quiet rule readiness"
+                                tr("Confirm Quiet rule readiness", "确认安静规则就绪状态", "確認安靜規則就緒狀態")
                             },
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
                     Text(
-                        text = functionalCheckResult?.detail ?: dndRecord.summary,
+                        text = functionalCheckResult?.let { QuietieLocalization.functionalCheckDetail(it, lang) } ?: dndCopy.summary,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    LayeredVerificationPills(layers = dndRecord.layers)
+                    LayeredVerificationPills(layers = dndRecord.layers, localizedCopy = dndCopy)
                     QuietiePillButton(
-                        text = "Run safe DND rule check",
+                        text = tr("Run safe DND rule check", "运行勿扰规则安全核验", "執行勿擾規則安全核驗"),
                         onClick = onRunSafeDndCheck,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "pvg_dnd_run_safe_check",
                     )
                     QuietiePillButton(
-                        text = "Open Do Not Disturb settings",
+                        text = tr("Open Do Not Disturb settings", "前往系统勿扰设置", "前往系統勿擾設定"),
                         style = QuietieButtonStyle.SECONDARY,
                         onClick = onOpenDndSettings,
                         modifier = Modifier.fillMaxWidth(),
@@ -317,7 +324,7 @@ fun DndPermissionGateSheet(
                         onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Not now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("Not now", "暂不处理", "暫不處理"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -325,28 +332,28 @@ fun DndPermissionGateSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.GppMaybe,
-                            contentDescription = "Attention",
+                            contentDescription = tr("Attention", "请注意", "請注意"),
                             tint = extra.attentionBannerTitle,
                             modifier = Modifier.size(26.dp),
                         )
                         Text(
                             text = if (dndRecord.state == PermissionState.REVOKED) {
-                                "Do Not Disturb access was turned off."
+                                tr("Do Not Disturb access was turned off.", "勿扰权限已被关闭", "勿擾權限已被關閉")
                             } else {
-                                "One more step."
+                                tr("One more step.", "还差一步", "還差一步")
                             },
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
                     Text(
-                        text = dndRecord.summary,
+                        text = dndCopy.summary,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OemGuidanceCard(spec = oemSpec, initiallyExpanded = true)
                     QuietiePillButton(
-                        text = "Open Do Not Disturb settings",
+                        text = tr("Open Do Not Disturb settings", "前往系统勿扰设置", "前往系統勿擾設定"),
                         onClick = onOpenDndSettings,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "pvg_dnd_recovery_try_again",
@@ -355,7 +362,7 @@ fun DndPermissionGateSheet(
                         onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Set up later", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("Set up later", "稍后设置", "稍後設定"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -367,16 +374,20 @@ fun DndPermissionGateSheet(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "Quietie uses its own Android 15+ rule to activate $actionSummary without changing your other modes or schedules.",
+                        text = tr(
+                            "Quietie uses its own Android 15+ rule to activate $actionSummary without changing your other modes or schedules.",
+                            "Quietie 会使用专属的 Android 15+ 规则启动「$actionSummary」，不会改动你原有的系统模式或日程。",
+                            "Quietie 會使用專屬的 Android 15+ 規則啟動「$actionSummary」，不會更動你原有的系統模式或排程。",
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     NumberedStepsCard(
-                        title = "What to tap in Android settings",
+                        title = tr("What to tap in Android settings", "在系统设置中的操作步骤", "在系統設定中的操作步驟"),
                         steps = listOf(
-                            "Tap Quietie in the Do Not Disturb list.",
-                            "Turn on Allow Do Not Disturb.",
-                            "Return to Quietie — readiness verifies automatically.",
+                            tr("Tap Quietie in the Do Not Disturb list.", "在勿扰权限列表中轻点 Quietie。", "在勿擾權限清單中輕點 Quietie。"),
+                            tr("Turn on Allow Do Not Disturb.", "打开「允许勿扰权限」开关。", "開啟「允許勿擾權限」開關。"),
+                            tr("Return to Quietie — readiness verifies automatically.", "返回 Quietie，应用将自动完成核验。", "返回 Quietie，應用將自動完成核驗。"),
                         ),
                     )
                     OemGuidanceCard(
@@ -417,8 +428,14 @@ fun PermissionRevokedSheet(
     onContinueLimited: () -> Unit,
 ) {
     val extra = LocalQuietieColors.current
-    val oemSpec = remember(oemFamily) {
-        DeviceCompatibilityAdvisor.guidanceFor(ManagedPermission.DND_CORE, oemFamily)
+    val lang = LocalQuietieLanguage.current
+    val oemSpec = remember(oemFamily, lang) {
+        QuietieLocalization.oemGuidance(
+            permission = ManagedPermission.DND_CORE,
+            base = DeviceCompatibilityAdvisor.guidanceFor(ManagedPermission.DND_CORE, oemFamily),
+            showBackgroundTip = false,
+            lang = lang,
+        )
     }
 
     ModalBottomSheet(
@@ -437,24 +454,28 @@ fun PermissionRevokedSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.GppMaybe,
-                    contentDescription = "Access revoked",
+                    contentDescription = tr("Access revoked", "权限已关闭", "權限已關閉"),
                     tint = extra.attentionBannerTitle,
                     modifier = Modifier.size(26.dp),
                 )
                 Text(
-                    text = "Do Not Disturb access was turned off",
+                    text = tr("Do Not Disturb access was turned off", "勿扰权限已被关闭", "勿擾權限已被關閉"),
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onBackground,
                 )
             }
             Text(
-                text = "Quiet mode is paused in Normal until Do Not Disturb access is restored. All your selected apps, priority people, and schedules are safely kept.",
+                text = tr(
+                    "Quiet mode is paused in Normal until Do Not Disturb access is restored. All your selected apps, priority people, and schedules are safely kept.",
+                    "在重新开启勿扰权限前，Quietie 将保持在正常模式。你添加的应用、重要联系人和定时计划均已安全保留。",
+                    "在重新開啟勿擾權限前，Quietie 將保持在正常模式。你新增的應用、重要聯絡人與定時排程均已安全保留。",
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OemGuidanceCard(spec = oemSpec, initiallyExpanded = false)
             QuietiePillButton(
-                text = "Restore Do Not Disturb access",
+                text = tr("Restore Do Not Disturb access", "重新开启勿扰权限", "重新開啟勿擾權限"),
                 onClick = onRestoreAccess,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "pvg_revoked_restore_button",
@@ -463,7 +484,7 @@ fun PermissionRevokedSheet(
                 onClick = onContinueLimited,
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
             ) {
-                Text("Stay in Normal for now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("Stay in Normal for now", "暂时保持正常模式", "暫時保持正常模式"), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -489,13 +510,20 @@ fun NotificationListenerGateSheet(
     onDismiss: () -> Unit,
 ) {
     val extra = LocalQuietieColors.current
+    val lang = LocalQuietieLanguage.current
     val isGrantedDisconnected = listenerRecord.state == PermissionState.GRANTED
     val isReady = listenerRecord.state == PermissionState.READY
-    val oemSpec = remember(oemFamily, isGrantedDisconnected) {
-        DeviceCompatibilityAdvisor.guidanceFor(
+    val listenerCopy = remember(listenerRecord, lang) { QuietieLocalization.permissionRecord(listenerRecord, lang) }
+    val oemSpec = remember(oemFamily, isGrantedDisconnected, lang) {
+        QuietieLocalization.oemGuidance(
             permission = ManagedPermission.NOTIFICATION_LISTENER,
-            oemFamily = oemFamily,
+            base = DeviceCompatibilityAdvisor.guidanceFor(
+                permission = ManagedPermission.NOTIFICATION_LISTENER,
+                oemFamily = oemFamily,
+                showBackgroundTip = isGrantedDisconnected,
+            ),
             showBackgroundTip = isGrantedDisconnected,
+            lang = lang,
         )
     }
 
@@ -517,22 +545,26 @@ fun NotificationListenerGateSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Reconnect",
+                            contentDescription = tr("Reconnect", "重连", "重連"),
                             tint = extra.attentionBannerTitle,
                             modifier = Modifier.size(26.dp),
                         )
                         Text(
-                            text = "Notification service paused by Android",
+                            text = tr("Notification service paused by Android", "通知监听服务被系统暂停", "通知監聽服務被系統暫停"),
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
                     Text(
-                        text = "Notification access is still granted, but Android temporarily disconnected Quietie's listener service. Tap Reconnect to request a rebind.",
+                        text = tr(
+                            "Notification access is still granted, but Android temporarily disconnected Quietie's listener service. Tap Reconnect to request a rebind.",
+                            "通知使用权仍处于开启状态，但系统暂时断开了 Quietie 的监听服务。轻点「重连服务」即可重新绑定。",
+                            "通知使用權仍處於開啟狀態，但系統暫時中斷了 Quietie 的監聽服務。輕點「重連服務」即可重新綁定。",
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    LayeredVerificationPills(layers = listenerRecord.layers)
+                    LayeredVerificationPills(layers = listenerRecord.layers, localizedCopy = listenerCopy)
                     oemSpec.backgroundStabilityTip?.let { tip ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -549,13 +581,13 @@ fun NotificationListenerGateSheet(
                         }
                     }
                     QuietiePillButton(
-                        text = "Reconnect service",
+                        text = tr("Reconnect service", "重连服务", "重連服務"),
                         onClick = onReconnectService,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "pvg_listener_reconnect",
                     )
                     QuietiePillButton(
-                        text = "Open Quietie Notification Access",
+                        text = tr("Open Quietie Notification Access", "前往 Quietie 通知使用权设置", "前往 Quietie 通知使用權設定"),
                         style = QuietieButtonStyle.SECONDARY,
                         onClick = onOpenDirectSettings,
                         modifier = Modifier.fillMaxWidth(),
@@ -567,22 +599,26 @@ fun NotificationListenerGateSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = "Connected",
+                            contentDescription = tr("Connected", "已连接", "已連線"),
                             tint = extra.primaryButtonBg,
                             modifier = Modifier.size(26.dp),
                         )
                         Text(
-                            text = "Notification recognition is connected",
+                            text = tr("Notification recognition is connected", "应用通知识别已连接", "應用通知識別已連線"),
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
                     Text(
-                        text = "Quietie observes package metadata on-device only. Zero message text is read, stored, or uploaded.",
+                        text = tr(
+                            "Quietie observes package metadata on-device only. Zero message text is read, stored, or uploaded.",
+                            "Quietie 仅在本机识别应用包名元数据，绝不读取、保存或上传任何消息正文。",
+                            "Quietie 僅在本機識別應用套件名中繼資料，絕不讀取、儲存或上傳任何訊息正文。",
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    LayeredVerificationPills(layers = listenerRecord.layers)
+                    LayeredVerificationPills(layers = listenerRecord.layers, localizedCopy = listenerCopy)
                     if (functionalCheckResult != null && functionalCheckResult.permission == ManagedPermission.NOTIFICATION_LISTENER) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -590,7 +626,7 @@ fun NotificationListenerGateSheet(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = functionalCheckResult.detail,
+                                text = QuietieLocalization.functionalCheckDetail(functionalCheckResult, lang),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (functionalCheckResult.passed) extra.pebbleRingText else extra.warningText,
                                 modifier = Modifier.padding(12.dp),
@@ -598,7 +634,7 @@ fun NotificationListenerGateSheet(
                         }
                     }
                     QuietiePillButton(
-                        text = "Test listener event",
+                        text = tr("Test listener event", "运行本地监听自检", "執行本機監聽自檢"),
                         onClick = onRunSelfTest,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "pvg_listener_self_test",
@@ -607,7 +643,7 @@ fun NotificationListenerGateSheet(
                         onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Done", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("Done", "完成", "完成"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -620,13 +656,17 @@ fun NotificationListenerGateSheet(
                             modifier = Modifier.size(26.dp),
                         )
                         Text(
-                            text = "App alert recognition (optional)",
+                            text = tr("App alert recognition (optional)", "应用提醒识别（可选）", "應用提醒識別（可選）"),
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
                     Text(
-                        text = "Core Quiet mode works with Do Not Disturb alone. Turn this on only if you want Quietie to recognise which app posted an alert on-device.",
+                        text = tr(
+                            "Core Quiet mode works with Do Not Disturb alone. Turn this on only if you want Quietie to recognise which app posted an alert on-device.",
+                            "仅凭勿扰权限即可使用核心安静模式。若希望安静模式下区分不同应用的响铃与震动，请开启此项。",
+                            "僅憑勿擾權限即可使用核心安靜模式。若希望安靜模式下區分不同應用的響鈴與震動，請開啟此項。",
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -636,13 +676,31 @@ fun NotificationListenerGateSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PrivacyBulletRow("Package metadata only — zero message text is read or stored.")
-                            PrivacyBulletRow("100% on-device — Quietie has no accounts, cloud sync, or trackers.")
-                            PrivacyBulletRow("Honest Android note: Android controls each app's channel sound; Notification Access cannot cancel third-party sound before playback.")
+                            PrivacyBulletRow(
+                                tr(
+                                    "Package metadata only — zero message text is read or stored.",
+                                    "仅识别应用包名元数据，绝不读取或保存任何聊天内容。",
+                                    "僅識別應用套件名中繼資料，絕不讀取或儲存任何聊天內容。",
+                                ),
+                            )
+                            PrivacyBulletRow(
+                                tr(
+                                    "100% on-device — Quietie has no accounts, cloud sync, or trackers.",
+                                    "100% 本机处理，无账号体系、无云端同步、无任何统计追踪。",
+                                    "100% 本機處理，無帳號體系、無雲端同步、無任何統計追蹤。",
+                                ),
+                            )
+                            PrivacyBulletRow(
+                                tr(
+                                    "Honest Android note: Android controls each app's channel sound; Notification Access cannot cancel third-party sound before playback.",
+                                    "如实说明：Android 系统掌控第三方应用的通知渠道提示音；Quietie 不会拦截或删除你的原始通知。",
+                                    "如實說明：Android 系統掌控第三方應用的通知頻道提示音；Quietie 不會攔截或刪除你的原始通知。",
+                                ),
+                            )
                         }
                     }
                     QuietiePillButton(
-                        text = "Open Quietie Notification Access",
+                        text = tr("Open Quietie Notification Access", "前往 Quietie 通知使用权设置", "前往 Quietie 通知使用權設定"),
                         onClick = onOpenDirectSettings,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "pvg_listener_open_direct",
@@ -651,7 +709,7 @@ fun NotificationListenerGateSheet(
                         onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Not now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("Not now", "暂不开启", "暫不開啟"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -833,7 +891,11 @@ fun OemGuidanceCard(
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "Collapse device guide" else "Expand device guide",
+                    contentDescription = if (expanded) {
+                        tr("Collapse device guide", "收起机型指南", "收合機型指南")
+                    } else {
+                        tr("Expand device guide", "展开机型指南", "展開機型指南")
+                    },
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -868,14 +930,27 @@ fun OemGuidanceCard(
 fun LayeredVerificationPills(
     layers: LayeredVerificationSnapshot,
     modifier: Modifier = Modifier,
+    localizedCopy: LocalizedPermissionCopy? = null,
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
-        VerificationLayerRow("Level A · Permission", layers.levelAPermission, layers.levelADetail)
-        VerificationLayerRow("Level B · Rule / Service", layers.levelBServiceOrRule, layers.levelBDetail)
-        VerificationLayerRow("Level C · Functional", layers.levelCFunctional, layers.levelCDetail)
+        VerificationLayerRow(
+            layerTitle = tr("Level A · Permission", "A 项 · 系统权限", "A 項 · 系統權限"),
+            status = layers.levelAPermission,
+            detail = localizedCopy?.levelADetail ?: layers.levelADetail,
+        )
+        VerificationLayerRow(
+            layerTitle = tr("Level B · Rule / Service", "B 项 · 规则与服务", "B 項 · 規則與服務"),
+            status = layers.levelBServiceOrRule,
+            detail = localizedCopy?.levelBDetail ?: layers.levelBDetail,
+        )
+        VerificationLayerRow(
+            layerTitle = tr("Level C · Functional", "C 项 · 功能验证", "C 項 · 功能驗證"),
+            status = layers.levelCFunctional,
+            detail = localizedCopy?.levelCDetail ?: layers.levelCDetail,
+        )
     }
 }
 
@@ -886,6 +961,7 @@ private fun VerificationLayerRow(
     detail: String,
 ) {
     val extra = LocalQuietieColors.current
+    val lang = LocalQuietieLanguage.current
     val (bg, fg) = when (status) {
         VerificationLayerStatus.PASSED -> extra.pebbleRingBg to extra.pebbleRingText
         VerificationLayerStatus.FAILED -> extra.attentionBannerBg to extra.attentionBannerTitle
@@ -913,7 +989,7 @@ private fun VerificationLayerRow(
         }
         Surface(shape = RoundedCornerShape(8.dp), color = bg) {
             Text(
-                text = status.label,
+                text = QuietieLocalization.verificationLayerStatus(status, lang),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, fontSize = 11.sp),
                 color = fg,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -928,6 +1004,7 @@ fun PermissionStateChip(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalQuietieColors.current
+    val lang = LocalQuietieLanguage.current
     val (bg, fg) = when (state) {
         PermissionState.READY -> extra.pebbleRingBg to extra.pebbleRingText
         PermissionState.NOT_REQUIRED -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
@@ -942,7 +1019,7 @@ fun PermissionStateChip(
         modifier = modifier,
     ) {
         Text(
-            text = state.displayLabel,
+            text = QuietieLocalization.permissionState(state, lang),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = fg,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),

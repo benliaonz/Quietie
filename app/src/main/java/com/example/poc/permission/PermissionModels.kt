@@ -153,22 +153,24 @@ data class PermissionGateReport(
 }
 
 /**
- * 6-Stage V1.2 First-Time Onboarding stages (Section 11).
+ * 7-Stage First-Time Onboarding stages (including mandatory 1-tap Call Control step).
  */
 enum class OnboardingStage(val stageNumber: Int, val title: String) {
     WELCOME(1, "Welcome"),
     ENABLE_CORE_DND(2, "Enable Quiet"),
     MY_APPS(3, "My Apps"),
     MY_PEOPLE(4, "My People"),
-    VERIFY_AND_FINISH(5, "Verify & finish"),
-    ADD_QUIET_BUTTON(6, "Add Quiet button"),
-    COMPLETED(6, "Completed");
+    ENABLE_CALL_CONTROL(5, "Call control"),
+    VERIFY_AND_FINISH(6, "Verify & finish"),
+    ADD_QUIET_BUTTON(7, "Add Quiet button"),
+    COMPLETED(7, "Completed");
 
     fun nextStage(): OnboardingStage = when (this) {
         WELCOME -> ENABLE_CORE_DND
         ENABLE_CORE_DND -> MY_APPS
         MY_APPS -> MY_PEOPLE
-        MY_PEOPLE -> VERIFY_AND_FINISH
+        MY_PEOPLE -> ENABLE_CALL_CONTROL
+        ENABLE_CALL_CONTROL -> VERIFY_AND_FINISH
         VERIFY_AND_FINISH -> ADD_QUIET_BUTTON
         ADD_QUIET_BUTTON -> COMPLETED
         COMPLETED -> COMPLETED
@@ -179,7 +181,8 @@ enum class OnboardingStage(val stageNumber: Int, val title: String) {
         ENABLE_CORE_DND -> WELCOME
         MY_APPS -> ENABLE_CORE_DND
         MY_PEOPLE -> MY_APPS
-        VERIFY_AND_FINISH -> MY_PEOPLE
+        ENABLE_CALL_CONTROL -> MY_PEOPLE
+        VERIFY_AND_FINISH -> ENABLE_CALL_CONTROL
         ADD_QUIET_BUTTON -> VERIFY_AND_FINISH
         COMPLETED -> ADD_QUIET_BUTTON
     }

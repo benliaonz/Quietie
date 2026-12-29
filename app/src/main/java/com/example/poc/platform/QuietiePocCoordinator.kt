@@ -45,6 +45,98 @@ data class RestoreExecutionSummary(
     val note: String,
 )
 
+internal data class PreQuietAudioSnapshot(
+    val ringerModeLabel: String,
+    val volumePercent: Int,
+    val verifiedOutsideDnd: Boolean,
+    val observedNormalVolumePercent: Int? = null,
+)
+
+internal const val COLOROS_DND_AUDIO_RESTORE_WINDOW_MS = 5_000L
+
+/**
+ * Resolves a safe pre-Quiet audio snapshot across Android 15+ OEMs.
+ *
+ * On OPPO ColorOS / Xiaomi HyperOS, active system DND forces AudioManager to report
+ * `ringerMode = Silent`, `notif = 0%`, `ring = 0%` — and AudioService can take a few
+ * seconds after disabling DND to restore `Normal`. Probing hardware while system DND
+ * is already active (or immediately after disabling Quiet) would poison `preQuiet` with
+ * `Silent/0%` and cause explicit per-app/per-contact `RING` rules to be skipped.
+ */
+internal fun resolvePreQuietAudioSnapshot(
+    current: QuietieLiveState,
+    hw: AudioHapticHardwareInfo,
+    systemDndAlreadyActive: Boolean,
+    nowMillis: Long,
+): PreQuietAudioSnapshot {
+    val liveVol = maxOf(hw.ringVolumePercent, hw.notificationVolumePercent)
+    val fallbackNormalVol = (current.lastKnownNormalVolumePercent?.takeIf { it > 0 } ?: 75).coerceAtLeast(60)
+    val observedNormalVol = if (!systemDndAlreadyActive && hw.ringerModeLabel == "Normal" && liveVol > 0) {
+        liveVol
+    } else {
+        current.lastKnownNormalVolumePercent
+    }
+
+    // Preserve a previously captured valid snapshot when re-entering/switching within Quiet
+    if (current.effectiveMode == EffectiveModeState.QUIET && !current.preQuietRingerModeLabel.isNullOrBlank()) {
+        val savedLabel = current.preQuietRingerModeLabel
+        val savedVol = current.preQuietRingVolumePercent
+        val validNormal = savedLabel == "Normal" && savedVol != null && savedVol > 0
+        val validVibrate = savedLabel == "Vibrate"
+        val validVerifiedSilent = savedLabel == "Silent" && current.preQuietVerifiedOutsideDnd
+        if (validNormal || validVibrate || validVerifiedSilent) {
+            return PreQuietAudioSnapshot(
+                ringerModeLabel = savedLabel,
+                volumePercent = savedVol ?: if (savedLabel == "Normal") fallbackNormalVol else 0,
+                verifiedOutsideDnd = current.preQuietVerifiedOutsideDnd || validNormal || validVibrate,
+                observedNormalVolumePercent = observedNormalVol,
+            )
+        }
+    }
+
+    return when (hw.ringerModeLabel) {
+        "Normal" -> PreQuietAudioSnapshot(
+            ringerModeLabel = "Normal",
+            volumePercent = if (liveVol > 0) liveVol else fallbackNormalVol,
+            verifiedOutsideDnd = !systemDndAlreadyActive,
+            observedNormalVolumePercent = if (liveVol > 0) liveVol else observedNormalVol,
+        )
+        "Vibrate" -> PreQuietAudioSnapshot(
+            ringerModeLabel = "Vibrate",
+            volumePercent = liveVol,
+            verifiedOutsideDnd = true,
+            observedNormalVolumePercent = observedNormalVol,
+        )
+        "Silent" -> {
+            val withinRestoreLag = current.lastQuietDisabledEpochMillis > 0L &&
+                (nowMillis - current.lastQuietDisabledEpochMillis) in 0L..COLOROS_DND_AUDIO_RESTORE_WINDOW_MS
+            if (systemDndAlreadyActive || (liveVol <= 0 && withinRestoreLag)) {
+                // DND-induced (or post-disable restore-lag) Silent/0% on ColorOS -> do NOT poison preQuiet
+                PreQuietAudioSnapshot(
+                    ringerModeLabel = "Normal",
+                    volumePercent = fallbackNormalVol,
+                    verifiedOutsideDnd = false,
+                    observedNormalVolumePercent = observedNormalVol,
+                )
+            } else {
+                // Genuine user hardware Silent mode observed cleanly while system DND is OFF
+                PreQuietAudioSnapshot(
+                    ringerModeLabel = "Silent",
+                    volumePercent = liveVol,
+                    verifiedOutsideDnd = true,
+                    observedNormalVolumePercent = observedNormalVol,
+                )
+            }
+        }
+        else -> PreQuietAudioSnapshot(
+            ringerModeLabel = hw.ringerModeLabel,
+            volumePercent = if (liveVol > 0) liveVol else fallbackNormalVol,
+            verifiedOutsideDnd = !systemDndAlreadyActive,
+            observedNormalVolumePercent = observedNormalVol,
+        )
+    }
+}
+
 /**
  * Central Android 15+ coordinator syncing Home UI, 1x1 / 2x1 / 4x2 Widgets,
  * Quick Settings Tile, owned AutomaticZenRule, Permission Verification Gate (PVG),
@@ -172,7 +264,9 @@ class QuietiePocCoordinator(private val context: Context) {
         keepQuietActive: Boolean = false,
         allowRepairDisabledRule: Boolean = false,
     ): FunctionalCheckResult {
+        val nowMillis = System.currentTimeMillis()
         val current = stateStore.readSnapshot()
+        val preQuietSnap = if (keepQuietActive) capturePreQuietAudioSnapshot(current, nowMillis) else null
         val result = verificationEngine.runSafeDndRoundTripCheck(
             existingOwnedRuleId = current.ownedZenRuleId,
             keepQuietActiveAfterCheck = keepQuietActive,
@@ -188,15 +282,20 @@ class QuietiePocCoordinator(private val context: Context) {
         }
         if (result.ownedRuleId != null || result.passed) {
             stateStore.updateState { st ->
+                val activatingQuiet = result.passed && keepQuietActive
                 st.copy(
                     ownedZenRuleId = result.ownedRuleId ?: st.ownedZenRuleId,
                     effectiveMode = when {
-                        result.passed && keepQuietActive -> EffectiveModeState.QUIET
+                        activatingQuiet -> EffectiveModeState.QUIET
                         result.passed && st.effectiveMode == EffectiveModeState.CHECK -> EffectiveModeState.NORMAL
                         result.userDisabledRule -> EffectiveModeState.CHECK
                         else -> st.effectiveMode
                     },
                     lastStatusNote = result.detail,
+                    preQuietRingerModeLabel = if (activatingQuiet && preQuietSnap != null) preQuietSnap.ringerModeLabel else st.preQuietRingerModeLabel,
+                    preQuietRingVolumePercent = if (activatingQuiet && preQuietSnap != null) preQuietSnap.volumePercent else st.preQuietRingVolumePercent,
+                    preQuietVerifiedOutsideDnd = if (activatingQuiet && preQuietSnap != null) preQuietSnap.verifiedOutsideDnd else st.preQuietVerifiedOutsideDnd,
+                    lastKnownNormalVolumePercent = preQuietSnap?.observedNormalVolumePercent ?: st.lastKnownNormalVolumePercent,
                 )
             }
         }
@@ -280,6 +379,8 @@ class QuietiePocCoordinator(private val context: Context) {
                     lastStatusNote = outcome.statusNote,
                     preQuietRingerModeLabel = null,
                     preQuietRingVolumePercent = null,
+                    preQuietVerifiedOutsideDnd = false,
+                    lastQuietDisabledEpochMillis = nowMillis,
                 )
             }
             cancelScheduledReconcile()
@@ -302,7 +403,7 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true)
         }
 
-        val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+        val preQuietSnap = capturePreQuietAudioSnapshot(current, nowMillis)
         val outcome = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
         if (outcome.userDisabledRule) {
             stateStore.updatePreferences { it.copy(dndUserDisabledRuleDetected = true, dndFunctionalVerified = false) }
@@ -338,16 +439,19 @@ class QuietiePocCoordinator(private val context: Context) {
                 )
             }
         }
+        val isQuietLike = nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED
         val updated = stateStore.updateState {
             it.copy(
                 effectiveMode = nextMode,
-                activeProfileId = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) "quiet" else it.activeProfileId,
-                activeProfileName = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) "Quiet" else it.activeProfileName,
+                activeProfileId = if (isQuietLike) "quiet" else it.activeProfileId,
+                activeProfileName = if (isQuietLike) "Quiet" else it.activeProfileName,
                 ownedZenRuleId = outcome.ownedRuleId,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = outcome.statusNote,
-                preQuietRingerModeLabel = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietRinger else null,
-                preQuietRingVolumePercent = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietVol else null,
+                preQuietRingerModeLabel = if (isQuietLike) preQuietSnap.ringerModeLabel else null,
+                preQuietRingVolumePercent = if (isQuietLike) preQuietSnap.volumePercent else null,
+                preQuietVerifiedOutsideDnd = if (isQuietLike) preQuietSnap.verifiedOutsideDnd else false,
+                lastKnownNormalVolumePercent = preQuietSnap.observedNormalVolumePercent ?: it.lastKnownNormalVolumePercent,
             )
         }
 
@@ -384,6 +488,8 @@ class QuietiePocCoordinator(private val context: Context) {
                     lastStatusNote = outcome.statusNote,
                     preQuietRingerModeLabel = null,
                     preQuietRingVolumePercent = null,
+                    preQuietVerifiedOutsideDnd = false,
+                    lastQuietDisabledEpochMillis = nowMillis,
                 )
             }
             cancelScheduledReconcile()
@@ -407,7 +513,7 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true)
         }
 
-        val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+        val preQuietSnap = capturePreQuietAudioSnapshot(current, nowMillis)
         val outcome = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
         if (outcome.userDisabledRule) {
             stateStore.updatePreferences { it.copy(dndUserDisabledRuleDetected = true, dndFunctionalVerified = false) }
@@ -433,6 +539,7 @@ class QuietiePocCoordinator(private val context: Context) {
                 it.copy(dndPreviouslyGranted = true, dndFunctionalVerified = true, dndUserDisabledRuleDetected = false)
             }
         }
+        val isQuietLike = nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED
         val updated = stateStore.updateState {
             it.copy(
                 effectiveMode = nextMode,
@@ -441,8 +548,10 @@ class QuietiePocCoordinator(private val context: Context) {
                 ownedZenRuleId = outcome.ownedRuleId,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = "$profileName · ${outcome.statusNote}",
-                preQuietRingerModeLabel = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietRinger else null,
-                preQuietRingVolumePercent = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietVol else null,
+                preQuietRingerModeLabel = if (isQuietLike) preQuietSnap.ringerModeLabel else null,
+                preQuietRingVolumePercent = if (isQuietLike) preQuietSnap.volumePercent else null,
+                preQuietVerifiedOutsideDnd = if (isQuietLike) preQuietSnap.verifiedOutsideDnd else false,
+                lastKnownNormalVolumePercent = preQuietSnap.observedNormalVolumePercent ?: it.lastKnownNormalVolumePercent,
             )
         }
         recordOwnedZenSnapshot(outcome.ownedRuleId, nowMillis)
@@ -477,7 +586,7 @@ class QuietiePocCoordinator(private val context: Context) {
             return ToggleExecutionResult(liveState = updated, requiresHealthCheck = true)
         }
 
-        val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+        val preQuietSnap = capturePreQuietAudioSnapshot(current, nowMillis)
         val outcome = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
         if (outcome.userDisabledRule) {
             stateStore.updatePreferences { it.copy(dndUserDisabledRuleDetected = true, dndFunctionalVerified = false) }
@@ -504,6 +613,7 @@ class QuietiePocCoordinator(private val context: Context) {
                 it.copy(dndPreviouslyGranted = true, dndFunctionalVerified = true, dndUserDisabledRuleDetected = false)
             }
         }
+        val isQuietLike = nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED
         val updated = stateStore.updateState {
             it.copy(
                 effectiveMode = nextMode,
@@ -514,8 +624,10 @@ class QuietiePocCoordinator(private val context: Context) {
                 manualOverrideDurationLabel = durationLabel,
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = "Quick Quiet ($durationLabel) · ${outcome.statusNote}",
-                preQuietRingerModeLabel = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietRinger else null,
-                preQuietRingVolumePercent = if (nextMode == EffectiveModeState.QUIET || nextMode == EffectiveModeState.LIMITED) preQuietVol else null,
+                preQuietRingerModeLabel = if (isQuietLike) preQuietSnap.ringerModeLabel else null,
+                preQuietRingVolumePercent = if (isQuietLike) preQuietSnap.volumePercent else null,
+                preQuietVerifiedOutsideDnd = if (isQuietLike) preQuietSnap.verifiedOutsideDnd else false,
+                lastKnownNormalVolumePercent = preQuietSnap.observedNormalVolumePercent ?: it.lastKnownNormalVolumePercent,
             )
         }
         if (expiresAt != null && nextMode == EffectiveModeState.QUIET) {
@@ -567,7 +679,7 @@ class QuietiePocCoordinator(private val context: Context) {
 
         val updated = if (decision.state == EffectiveModeState.QUIET && current.effectiveMode != EffectiveModeState.QUIET) {
             if (dndAdapter.isPolicyAccessGranted()) {
-                val (preQuietRinger, preQuietVol) = capturePreQuietAudioSnapshot(current)
+                val preQuietSnap = capturePreQuietAudioSnapshot(current, nowMillis)
                 val out = enableQuietRuleWithCurrentPolicy(current.ownedZenRuleId)
                 stateStore.updateState {
                     it.copy(
@@ -583,8 +695,10 @@ class QuietiePocCoordinator(private val context: Context) {
                         manualOverrideExpiresAtMillis = if (decision.manualOverrideExpired) null else it.manualOverrideExpiresAtMillis,
                         manualOverrideDurationLabel = if (decision.manualOverrideExpired) null else it.manualOverrideDurationLabel,
                         lastStatusNote = "Reconciled (${decision.source}): ${out.statusNote}",
-                        preQuietRingerModeLabel = if (out.applied) preQuietRinger else null,
-                        preQuietRingVolumePercent = if (out.applied) preQuietVol else null,
+                        preQuietRingerModeLabel = if (out.applied) preQuietSnap.ringerModeLabel else null,
+                        preQuietRingVolumePercent = if (out.applied) preQuietSnap.volumePercent else null,
+                        preQuietVerifiedOutsideDnd = if (out.applied) preQuietSnap.verifiedOutsideDnd else false,
+                        lastKnownNormalVolumePercent = preQuietSnap.observedNormalVolumePercent ?: it.lastKnownNormalVolumePercent,
                     )
                 }
             } else {
@@ -611,6 +725,9 @@ class QuietiePocCoordinator(private val context: Context) {
                         "Schedule ended; returned to Normal."
                     },
                     preQuietRingerModeLabel = null,
+                    preQuietRingVolumePercent = null,
+                    preQuietVerifiedOutsideDnd = false,
+                    lastQuietDisabledEpochMillis = nowMillis,
                 )
             }
         } else {
@@ -637,8 +754,18 @@ class QuietiePocCoordinator(private val context: Context) {
         val systemDndActive = dndAdapter.isSystemDndActive()
         val filterLabel = dndAdapter.currentInterruptionFilterLabel()
 
+        // Keep lastKnownNormalVolumePercent fresh whenever system DND is OFF
+        if (!systemDndActive) {
+            val hw = audioHapticAdapter.probeHardware()
+            val liveNormalVol = maxOf(hw.ringVolumePercent, hw.notificationVolumePercent)
+            if (hw.ringerModeLabel == "Normal" && liveNormalVol > 0 && liveNormalVol != current.lastKnownNormalVolumePercent) {
+                stateStore.updateState { it.copy(lastKnownNormalVolumePercent = liveNormalVol) }
+            }
+        }
+
         // Case 1: Quietie's own rule was turned ON (e.g., via Android Modes) -> sync to QUIET
         if (inspection.isLiveActive && current.effectiveMode != EffectiveModeState.QUIET) {
+            val preQuietSnap = capturePreQuietAudioSnapshot(current, nowMillis)
             val targetProfileId = if (current.activeProfileId == "normal") "quiet" else current.activeProfileId
             val targetProfileName = if (current.activeProfileName == "Normal") "Quiet" else current.activeProfileName
             val updated = stateStore.updateState {
@@ -648,6 +775,10 @@ class QuietiePocCoordinator(private val context: Context) {
                     activeProfileName = targetProfileName,
                     ownedZenRuleId = inspection.ownedRuleId,
                     lastStatusNote = "Synced with Quietie Android rule ($filterLabel).",
+                    preQuietRingerModeLabel = preQuietSnap.ringerModeLabel,
+                    preQuietRingVolumePercent = preQuietSnap.volumePercent,
+                    preQuietVerifiedOutsideDnd = preQuietSnap.verifiedOutsideDnd,
+                    lastKnownNormalVolumePercent = preQuietSnap.observedNormalVolumePercent ?: it.lastKnownNormalVolumePercent,
                 )
             }
             appendLog("DND_SYNC", "Quietie Rule", "Quiet", "Quietie Android rule active ($filterLabel).", nowMillis)
@@ -667,6 +798,9 @@ class QuietiePocCoordinator(private val context: Context) {
                     manualOverrideDurationLabel = null,
                     lastStatusNote = "Synced · Android Do Not Disturb turned off.",
                     preQuietRingerModeLabel = null,
+                    preQuietRingVolumePercent = null,
+                    preQuietVerifiedOutsideDnd = false,
+                    lastQuietDisabledEpochMillis = nowMillis,
                 )
             }
             cancelScheduledReconcile()
@@ -675,24 +809,42 @@ class QuietiePocCoordinator(private val context: Context) {
             return updated
         }
 
+        // Case 3: Self-heal legacy or DND-poisoned unverified Silent/0% snapshot while Quiet is active
+        if (current.effectiveMode == EffectiveModeState.QUIET &&
+            (current.preQuietRingerModeLabel == null || (current.preQuietRingerModeLabel == "Silent" && !current.preQuietVerifiedOutsideDnd))
+        ) {
+            val healedVol = (current.lastKnownNormalVolumePercent?.takeIf { it > 0 } ?: 75).coerceAtLeast(60)
+            val healed = stateStore.updateState {
+                it.copy(
+                    preQuietRingerModeLabel = "Normal",
+                    preQuietRingVolumePercent = healedVol,
+                    preQuietVerifiedOutsideDnd = false,
+                )
+            }
+            appendLog(
+                "AUDIO_HEAL",
+                "Quiet Audio",
+                "Restored",
+                "Recovered pre-Quiet audio baseline from DND-zeroed snapshot (Normal/$healedVol%).",
+                nowMillis,
+            )
+            return healed
+        }
+
         return current
     }
 
-    private fun capturePreQuietAudioSnapshot(current: QuietieLiveState): Pair<String, Int> {
-        if (current.effectiveMode == EffectiveModeState.QUIET && !current.preQuietRingerModeLabel.isNullOrBlank()) {
-            val savedVol = current.preQuietRingVolumePercent
-            if (savedVol != null) {
-                return current.preQuietRingerModeLabel to savedVol
-            }
-        }
+    private fun capturePreQuietAudioSnapshot(
+        current: QuietieLiveState,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): PreQuietAudioSnapshot {
         val hw = audioHapticAdapter.probeHardware()
-        val label = if (current.effectiveMode == EffectiveModeState.QUIET && !current.preQuietRingerModeLabel.isNullOrBlank()) {
-            current.preQuietRingerModeLabel
-        } else {
-            hw.ringerModeLabel
-        }
-        val vol = maxOf(hw.ringVolumePercent, hw.notificationVolumePercent)
-        return label to vol
+        return resolvePreQuietAudioSnapshot(
+            current = current,
+            hw = hw,
+            systemDndAlreadyActive = dndAdapter.isSystemDndActive(),
+            nowMillis = nowMillis,
+        )
     }
 
     suspend fun refreshActiveDndPolicyIfQuiet() {
@@ -805,6 +957,9 @@ class QuietiePocCoordinator(private val context: Context) {
                 lastToggleEpochMillis = nowMillis,
                 lastStatusNote = "Restored to Normal (Zen removed: $removedZen, contacts reverted: $revertedContacts, external preserved: $skippedExternal).",
                 preQuietRingerModeLabel = null,
+                preQuietRingVolumePercent = null,
+                preQuietVerifiedOutsideDnd = false,
+                lastQuietDisabledEpochMillis = nowMillis,
             )
         }
         appendLog("RESTORE", "Restore Settings", "Normal", updated.lastStatusNote, nowMillis)

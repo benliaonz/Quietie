@@ -47,7 +47,8 @@ enum class SettingsSubRoute {
     NONE,
     ONBOARDING,
     BRAND_LOGO,
-    APPEARANCE_LANGUAGE,
+    APPEARANCE,
+    LANGUAGE,
     SOUNDS_HUB,
     WIDGETS,
     WIDGET_CONFIG,
@@ -115,6 +116,13 @@ data class PreviewPersonRule(
     val overrideSoundSettings: Boolean = false,
     val priorityLevel: Float = 0.42f,
     val hasActiveIndicator: Boolean = true,
+    val avatarPath: String? = null,
+    val avatarTintKey: String? = null,
+    val systemContactName: String = "",
+    val secondaryPhoneNumber: String = "",
+    val relationshipTag: String = "",
+    val personalNote: String = "",
+    val repeatCallerBreakthrough: Boolean = false,
 )
 
 @Immutable

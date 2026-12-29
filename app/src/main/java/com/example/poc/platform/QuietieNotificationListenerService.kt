@@ -281,6 +281,38 @@ class QuietieNotificationListenerService : NotificationListenerService() {
         val behavior = runCatching { AlertBehavior.valueOf(matched.behaviorName) }
             .getOrDefault(AlertBehavior.DEFAULT)
 
+        val isRepeatBreakthrough = matched.repeatCallerBreakthrough &&
+            (behavior == AlertBehavior.SILENT || behavior == AlertBehavior.VIBRATE || (behavior == AlertBehavior.DEFAULT && !matched.isVip)) &&
+            RepeatCallerBreakthroughTracker.recordAndCheckBreakthrough(matched.contactId)
+
+        if (isRepeatBreakthrough) {
+            val customUri = runCatching {
+                db.customAudioAssetDao().getAllOnce()
+                    .firstOrNull { it.kind == "RINGTONE" && it.displayName == matched.ringtoneName }
+                    ?.uriString
+            }.getOrNull()
+            val res = audioHapticAdapter.startQuietCallRingtone(
+                ringtoneLabel = matched.ringtoneName,
+                customUriString = customUri,
+                preQuietRingerModeLabel = liveState.preQuietRingerModeLabel,
+                preQuietVolumePercent = liveState.preQuietRingVolumePercent,
+                forceOverrideSound = matched.overrideSoundSettings,
+                preQuietVerifiedOutsideDnd = liveState.preQuietVerifiedOutsideDnd,
+            )
+            if (res.started) {
+                startCallRingtoneWatchdog(sessionId)
+            } else {
+                startCallVibrationLoop(sessionId)
+            }
+            logLocalMetadata(
+                targetLabel = matched.displayName,
+                statusBadge = if (res.started) "Repeat Call · ${matched.ringtoneName}" else "Repeat Vibrate",
+                summary = "${matched.displayName}: 2nd call within 3 min broke through Quiet (${res.note}).",
+                category = "CALL",
+            )
+            return
+        }
+
         when (behavior) {
             AlertBehavior.SILENT -> {
                 stopActiveCallAlert(clearSession = false)
@@ -314,6 +346,7 @@ class QuietieNotificationListenerService : NotificationListenerService() {
                     preQuietRingerModeLabel = liveState.preQuietRingerModeLabel,
                     preQuietVolumePercent = liveState.preQuietRingVolumePercent,
                     forceOverrideSound = matched.overrideSoundSettings,
+                    preQuietVerifiedOutsideDnd = liveState.preQuietVerifiedOutsideDnd,
                 )
                 if (res.started) {
                     startCallRingtoneWatchdog(sessionId)
@@ -343,6 +376,7 @@ class QuietieNotificationListenerService : NotificationListenerService() {
                         preQuietRingerModeLabel = liveState.preQuietRingerModeLabel,
                         preQuietVolumePercent = liveState.preQuietRingVolumePercent,
                         forceOverrideSound = matched.overrideSoundSettings,
+                        preQuietVerifiedOutsideDnd = liveState.preQuietVerifiedOutsideDnd,
                     )
                     if (res.started) {
                         startCallRingtoneWatchdog(sessionId)
@@ -525,6 +559,7 @@ class QuietieNotificationListenerService : NotificationListenerService() {
                     customUriString = customUri,
                     preQuietRingerModeLabel = liveState.preQuietRingerModeLabel,
                     preQuietVolumePercent = liveState.preQuietRingVolumePercent,
+                    preQuietVerifiedOutsideDnd = liveState.preQuietVerifiedOutsideDnd,
                 )
                 if (!res.started) {
                     // Only fall back to alert-strength vibration if hardware mode prevented sound
@@ -730,28 +765,32 @@ object IncomingCallContactMatcher {
             .filter { it.isNotEmpty() }
         if (cleaned.isEmpty() || contacts.isEmpty()) return null
 
-        // Pass 1: exact case-insensitive displayName match
+        // Pass 1: exact case-insensitive displayName OR preserved systemContactName match
         for (contact in contacts) {
-            val targetName = normalizeWhitespace(contact.displayName)
-            if (targetName.isEmpty()) continue
-            if (cleaned.any { it.equals(targetName, ignoreCase = true) }) {
+            val candidateNames = listOf(contact.displayName, contact.systemContactName)
+                .map { normalizeWhitespace(it) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            if (candidateNames.any { targetName -> cleaned.any { it.equals(targetName, ignoreCase = true) } }) {
                 return contact
             }
         }
 
-        // Pass 2: normalized phone number match (handles +64 27 666 9988 vs 0276669988)
+        // Pass 2: normalized phone number match (primary OR secondary phone number)
         for (contact in contacts) {
-            if (contact.phoneNumber.isBlank()) continue
-            if (cleaned.any { QuietieCallScreeningService.phoneNumbersMatch(it, contact.phoneNumber) }) {
+            val phones = listOf(contact.phoneNumber, contact.secondaryPhoneNumber).filter { it.isNotBlank() }
+            if (phones.any { saved -> cleaned.any { QuietieCallScreeningService.phoneNumbersMatch(it, saved) } }) {
                 return contact
             }
         }
 
-        // Pass 3: displayName contained inside a formatted dialer header (e.g. "BEN SURFACE Duo1 · Mobile")
+        // Pass 3: displayName or systemContactName contained inside a formatted dialer header
         for (contact in contacts) {
-            val targetName = normalizeWhitespace(contact.displayName)
-            if (targetName.length < 3) continue
-            if (cleaned.any { it.contains(targetName, ignoreCase = true) }) {
+            val candidateNames = listOf(contact.displayName, contact.systemContactName)
+                .map { normalizeWhitespace(it) }
+                .filter { it.length >= 3 }
+                .distinct()
+            if (candidateNames.any { targetName -> cleaned.any { it.contains(targetName, ignoreCase = true) } }) {
                 return contact
             }
         }
@@ -761,5 +800,34 @@ object IncomingCallContactMatcher {
 
     private fun normalizeWhitespace(raw: String): String =
         raw.trim().replace(Regex("\\s+"), " ")
+}
+
+/**
+ * In-memory sliding 3-minute window for Repeat Caller breakthrough.
+ * Stores only contactId -> epochMillis in RAM (zero call-log persistence).
+ */
+object RepeatCallerBreakthroughTracker {
+    const val WINDOW_MS = 3 * 60 * 1000L
+    private val lastCallTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun peekIsRepeatWithinWindow(
+        contactId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val prev = lastCallTimestamps[contactId] ?: return false
+        return (nowMillis - prev) in 1L..WINDOW_MS
+    }
+
+    fun recordAndCheckBreakthrough(
+        contactId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val prev = lastCallTimestamps.put(contactId, nowMillis)
+        return prev != null && (nowMillis - prev) in 1L..WINDOW_MS
+    }
+
+    fun clearForTesting() {
+        lastCallTimestamps.clear()
+    }
 }
 

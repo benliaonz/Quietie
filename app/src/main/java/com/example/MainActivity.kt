@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -63,7 +65,8 @@ import com.example.stagea.AddAppsSheet
 import com.example.stagea.AddPeopleSheet
 import com.example.stagea.AlertBehavior
 import com.example.stagea.AppDetailSheet
-import com.example.stagea.AppearanceLanguageView
+import com.example.stagea.AppearanceView
+import com.example.stagea.LanguageView
 import com.example.stagea.AudioHapticPickerSheet
 import com.example.stagea.AuthorPinGateSheet
 import com.example.stagea.AuthorTestingPanelSheet
@@ -106,9 +109,12 @@ import com.example.stagea.TrialExpirySheet
 import com.example.stagea.TrialIntroSheet
 import com.example.stagea.UsageAccessSheet
 import com.example.stagea.WidgetConfigureView
+import com.example.stagea.LocalQuietieLanguage
+import com.example.stagea.QuietieLocalization
 import com.example.stagea.WidgetManualFallbackSheet
 import com.example.stagea.WidgetsPreviewView
 import com.example.stagea.stringsFor
+import com.example.stagea.tr
 import com.example.ui.theme.QuietieTheme
 import com.example.ui.theme.QuietieThemeMode
 import kotlinx.coroutines.launch
@@ -131,10 +137,18 @@ class MainActivity : ComponentActivity() {
             val themeMode = remember(baseThemeMode, prefs.followSystemDark, systemDark) {
                 if (!prefs.followSystemDark) {
                     baseThemeMode
-                } else if (baseThemeMode == QuietieThemeMode.SOFT_UI || baseThemeMode == QuietieThemeMode.MIDNIGHT) {
-                    if (systemDark) QuietieThemeMode.MIDNIGHT else QuietieThemeMode.SOFT_UI
-                } else {
-                    if (systemDark) QuietieThemeMode.ZEN_DARK else QuietieThemeMode.ZEN
+                } else when (baseThemeMode) {
+                    QuietieThemeMode.ZEN, QuietieThemeMode.ZEN_DARK ->
+                        if (systemDark) QuietieThemeMode.ZEN_DARK else QuietieThemeMode.ZEN
+                    QuietieThemeMode.SOFT_UI, QuietieThemeMode.MIDNIGHT ->
+                        if (systemDark) QuietieThemeMode.MIDNIGHT else QuietieThemeMode.SOFT_UI
+                    else -> baseThemeMode
+                }
+            }
+
+            LaunchedEffect(themeMode, prefs.initialSeedDone) {
+                if (prefs.initialSeedDone) {
+                    viewModel.syncWidgetTheme(themeMode)
                 }
             }
 
@@ -147,12 +161,18 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
 
+            val appLanguage = remember(prefs.languageCode) {
+                runCatching { QuietieLanguage.valueOf(prefs.languageCode) }.getOrDefault(QuietieLanguage.EN)
+            }
+
             QuietieTheme(mode = themeMode) {
-                QuietieAppShell(
-                    viewModel = viewModel,
-                    themeMode = themeMode,
-                    openHealthCheckInitially = openHealthCheckOnLaunch,
-                )
+                CompositionLocalProvider(LocalQuietieLanguage provides appLanguage) {
+                    QuietieAppShell(
+                        viewModel = viewModel,
+                        themeMode = themeMode,
+                        openHealthCheckInitially = openHealthCheckOnLaunch,
+                    )
+                }
             }
         }
     }
@@ -169,6 +189,7 @@ private fun QuietieAppShell(
 
     val liveState by viewModel.liveState.collectAsStateWithLifecycle()
     val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
+    val prefsLoaded by viewModel.prefsLoaded.collectAsStateWithLifecycle()
     val apps by viewModel.apps.collectAsStateWithLifecycle()
     val people by viewModel.people.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
@@ -207,26 +228,19 @@ private fun QuietieAppShell(
     var activeModal by remember { mutableStateOf<PreviewModal?>(null) }
     var pendingSafImportIsRingtone by remember { mutableStateOf(false) }
     var pendingSafTargetId by remember { mutableStateOf<String?>(null) }
-    var autoOnboardingChecked by remember { mutableStateOf(false) }
 
     val savedOnboardingStage = remember(prefs.onboardingStageName) {
         runCatching { OnboardingStage.valueOf(prefs.onboardingStageName) }
             .getOrDefault(OnboardingStage.WELCOME)
     }
 
-    // Automatically open 6-stage onboarding on fresh install (once persisted prefs have loaded)
-    LaunchedEffect(prefs.initialSeedDone, prefs.onboardingCompleted, prefs.onboardingPaused) {
-        if (prefs.initialSeedDone && !autoOnboardingChecked) {
-            autoOnboardingChecked = true
-            if (!prefs.onboardingCompleted && !prefs.onboardingPaused && !openHealthCheckInitially) {
-                subRoute = SettingsSubRoute.ONBOARDING
-            }
-        }
-    }
+    // Strict first-launch gate: user MUST complete welcome/setup before accessing main app UI
+    val requiresMandatoryOnboarding = prefsLoaded && !prefs.onboardingCompleted && !openHealthCheckInitially
+    val effectiveSubRoute = if (requiresMandatoryOnboarding) SettingsSubRoute.ONBOARDING else subRoute
 
     // Show calm post-onboarding revocation recovery modal if DND access was turned off externally
-    LaunchedEffect(revokedAlertPending) {
-        if (revokedAlertPending && activeModal == null && subRoute != SettingsSubRoute.ONBOARDING) {
+    LaunchedEffect(revokedAlertPending, effectiveSubRoute) {
+        if (revokedAlertPending && activeModal == null && effectiveSubRoute != SettingsSubRoute.ONBOARDING) {
             activeModal = PreviewModal.PermissionRevoked
         }
     }
@@ -238,7 +252,13 @@ private fun QuietieAppShell(
             PreviewModal.PermissionRevoked -> {
                 if (envSnapshot.dndGranted) {
                     activeModal = null
-                    snackbarHostState.showSnackbar("Do Not Disturb access restored.")
+                    snackbarHostState.showSnackbar(
+                        language.tr(
+                            "Do Not Disturb access restored.",
+                            "勿扰权限已恢复。",
+                            "勿擾權限已恢復。",
+                        ),
+                    )
                 }
             }
             PreviewModal.QuickDndAccess -> {
@@ -267,7 +287,7 @@ private fun QuietieAppShell(
                         // shows a brief tactile checkmark confirmation (~700ms), and auto-dismisses cleanly.
                     },
                     onDndRecoveryNeeded = {
-                        if (subRoute != SettingsSubRoute.ONBOARDING) {
+                        if (effectiveSubRoute != SettingsSubRoute.ONBOARDING) {
                             activeModal = PreviewModal.QuickDndAccess
                         }
                     },
@@ -315,7 +335,7 @@ private fun QuietieAppShell(
         }
     }
 
-    // Zero-permission Android Phone Contact Picker (captures real phone number for CallScreeningService)
+    // Zero-permission Android Phone Contact Picker (captures real phone number + contact photo)
     val contactPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -328,6 +348,98 @@ private fun QuietieAppShell(
     fun launchPhoneContactPicker() {
         runCatching {
             contactPickerLauncher.launch(viewModel.coordinator.appsContactsAdapter.createPickPhoneContactIntent())
+        }
+    }
+
+    // Zero-permission Android Photo Picker for custom contact avatars (Google Play compliant)
+    var avatarStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingAvatarPhotoPersonId by remember { mutableStateOf<String?>(null) }
+    val avatarPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val targetId = pendingAvatarPhotoPersonId
+        pendingAvatarPhotoPersonId = null
+        if (uri != null && targetId != null) {
+            viewModel.updatePersonAvatarFromPhotoUri(targetId, uri) { saved ->
+                avatarStatusMessage = if (saved) {
+                    language.tr("Photo updated", "头像已更新", "頭像已更新")
+                } else {
+                    language.tr("Couldn't load that photo", "无法读取该照片", "無法讀取該照片")
+                }
+            }
+        }
+    }
+
+    // Contact Picker fallback when auto-match by URI/phone/name didn't locate a photo
+    var pendingContactPhotoSyncPersonId by remember { mutableStateOf<String?>(null) }
+    val contactPhotoSyncPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val targetId = pendingContactPhotoSyncPersonId
+        pendingContactPhotoSyncPersonId = null
+        val uri = result.data?.data
+        if (uri != null && targetId != null) {
+            viewModel.syncPersonAvatarFromPickedContactUri(targetId, uri) { synced ->
+                avatarStatusMessage = if (synced) {
+                    language.tr("Synced contact photo", "已同步通讯录头像", "已同步聯絡人頭像")
+                } else {
+                    language.tr("No photo found on that contact", "该通讯录联系人暂无头像", "該聯絡人暫無大頭貼")
+                }
+            }
+        }
+    }
+
+    fun runAuthorizedContactPhotoSync(personId: String) {
+        viewModel.trySilentSyncPersonAvatar(personId) { synced ->
+            if (synced) {
+                avatarStatusMessage = language.tr("Synced contact photo", "已同步通讯录头像", "已同步聯絡人頭像")
+                viewModel.backfillMissingContactAvatars()
+            } else {
+                pendingContactPhotoSyncPersonId = personId
+                runCatching {
+                    contactPhotoSyncPickerLauncher.launch(
+                        viewModel.coordinator.appsContactsAdapter.createPickPhoneContactIntent(),
+                    )
+                }
+            }
+        }
+    }
+
+    // On-demand READ_CONTACTS launcher — ONLY requested when user taps "Sync from Contacts"
+    var pendingContactsPermPersonId by remember { mutableStateOf<String?>(null) }
+    val readContactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val targetId = pendingContactsPermPersonId
+        pendingContactsPermPersonId = null
+        if (granted && targetId != null) {
+            runAuthorizedContactPhotoSync(targetId)
+        } else if (!granted) {
+            avatarStatusMessage = language.tr(
+                "Contacts permission needed to read contact photos — or choose from Photos above.",
+                "需要通讯录权限以读取联系人头像，也可直接从上方相册选择。",
+                "需要聯絡人權限以讀取大頭貼，也可直接從上方相簿選擇。",
+            )
+        }
+    }
+
+    fun launchAvatarPhotoPicker(personId: String) {
+        avatarStatusMessage = null
+        pendingAvatarPhotoPersonId = personId
+        runCatching {
+            avatarPhotoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+        }
+    }
+
+    fun syncAvatarFromContacts(personId: String) {
+        avatarStatusMessage = null
+        if (viewModel.isReadContactsGranted()) {
+            runAuthorizedContactPhotoSync(personId)
+        } else {
+            pendingContactsPermPersonId = personId
+            readContactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
 
@@ -346,7 +458,13 @@ private fun QuietieAppShell(
             runCatching { callScreeningRoleLauncher.launch(intent) }
         } else {
             coroutineScope.launch {
-                snackbarHostState.showSnackbar("Call Screening role is unavailable on this device.")
+                snackbarHostState.showSnackbar(
+                    language.tr(
+                        "Call Screening role is unavailable on this device.",
+                        "当前设备不支持来电筛选权限。",
+                        "目前裝置不支援來電篩選權限。",
+                    ),
+                )
             }
         }
     }
@@ -360,7 +478,13 @@ private fun QuietieAppShell(
             viewModel.runLocalListenerSelfTest()
         } else {
             coroutineScope.launch {
-                snackbarHostState.showSnackbar("Notification permission is optional — only needed for the local self-test.")
+                snackbarHostState.showSnackbar(
+                    language.tr(
+                        "Notification permission is optional — only needed for the local self-test.",
+                        "通知权限为可选项，仅在执行本地自检时需要。",
+                        "通知權限為可選項，僅在執行本機自檢時需要。",
+                    ),
+                )
             }
         }
     }
@@ -411,7 +535,13 @@ private fun QuietieAppShell(
         val launched = viewModel.coordinator.intentRouter.launchRouteSafely(route)
         if (!launched) {
             coroutineScope.launch {
-                snackbarHostState.showSnackbar("Could not open ${route.destinationLabel}. Follow the manual device guide.")
+                snackbarHostState.showSnackbar(
+                    language.tr(
+                        "Could not open ${route.destinationLabel}. Follow the manual device guide.",
+                        "无法自动跳转系统设置，请按照下方步骤手动开启。",
+                        "無法自動跳轉系統設定，請按照下方步驟手動開啟。",
+                    ),
+                )
             }
         }
     }
@@ -425,7 +555,7 @@ private fun QuietieAppShell(
             activateQuietAfterRepair = activateQuietAfterRepair,
         ) { passed, detail ->
             coroutineScope.launch {
-                val msg = if (passed) strings.dndReadyTitle else detail
+                val msg = if (passed) strings.dndReadyTitle else QuietieLocalization.statusNote(detail, language)
                 snackbarHostState.showSnackbar(msg)
             }
         }
@@ -464,9 +594,16 @@ private fun QuietieAppShell(
     }
 
     val effectiveState = previewStateOverride ?: liveState.effectiveMode.toPreviewState()
-    val activeQuickDuration = liveState.manualOverrideDurationLabel
+    val activeQuickDuration = liveState.manualOverrideDurationLabel?.let {
+        QuietieLocalization.durationLabel(it, language)
+    }
     val activeProfileId = if (liveState.activeProfileId == "normal") "quiet" else liveState.activeProfileId
-    val activeProfileName = profiles.firstOrNull { it.id == activeProfileId }?.name ?: strings.stateQuiet
+    val activeProfileObj = profiles.firstOrNull { it.id == activeProfileId }
+    val activeProfileName = if (activeProfileObj != null) {
+        QuietieLocalization.profileName(activeProfileObj.id, activeProfileObj.name, language)
+    } else {
+        strings.stateQuiet
+    }
 
     val importedToneSubtitle = when (language) {
         QuietieLanguage.ZH_CN -> "本地导入提示音"
@@ -485,12 +622,15 @@ private fun QuietieAppShell(
         customAudioAssets.filter { it.kind == "RINGTONE" }.map { it.displayName to importedRingtoneSubtitle }
     }
 
-    BackHandler(enabled = subRoute != SettingsSubRoute.NONE) {
+    BackHandler(enabled = effectiveSubRoute != SettingsSubRoute.NONE && effectiveSubRoute != SettingsSubRoute.ONBOARDING) {
         subRoute = when (subRoute) {
             SettingsSubRoute.RECENT_ACTIVITY -> SettingsSubRoute.HEALTH_CHECK
             SettingsSubRoute.WIDGET_CONFIG -> SettingsSubRoute.WIDGETS
             else -> SettingsSubRoute.NONE
         }
+    }
+    BackHandler(enabled = effectiveSubRoute == SettingsSubRoute.NONE && activeTab != MainTab.HOME) {
+        activeTab = MainTab.HOME
     }
 
     Scaffold(
@@ -506,6 +646,15 @@ private fun QuietieAppShell(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (prefsLoaded && effectiveSubRoute == SettingsSubRoute.ONBOARDING) {
+                com.example.stagea.OnboardingMorningMistBackdrop()
+            } else if (prefsLoaded && effectiveSubRoute == SettingsSubRoute.NONE) {
+                com.example.stagea.FlagshipMainAmbientBackdrop()
+            }
+            if (!prefsLoaded && !openHealthCheckInitially) {
+                // Avoid flashing main Home screen before DataStore determines onboarding state
+                Box(modifier = Modifier.fillMaxSize())
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -514,7 +663,7 @@ private fun QuietieAppShell(
                     .padding(horizontal = 22.dp, vertical = 4.dp),
             ) {
                 Box(modifier = Modifier.weight(1f)) {
-                    when (subRoute) {
+                    when (effectiveSubRoute) {
                         SettingsSubRoute.BRAND_LOGO -> BrandLogoReviewView(
                             strings = strings,
                             onSelectTheme = { viewModel.setThemeMode(it) },
@@ -534,16 +683,20 @@ private fun QuietieAppShell(
                                 activeTab = MainTab.HOME
                                 subRoute = SettingsSubRoute.NONE
                             },
-                            onBack = { subRoute = SettingsSubRoute.NONE },
+                            onBack = {
+                                if (!requiresMandatoryOnboarding) {
+                                    subRoute = SettingsSubRoute.NONE
+                                }
+                            },
                             dndGranted = envSnapshot.dndGranted,
                             notificationAccessGranted = envSnapshot.listenerEnabledInSettings,
                             onOpenDndSettings = { launchManagedPermission(ManagedPermission.DND_CORE) },
                             currentStage = savedOnboardingStage,
                             onChangeStage = { stage -> viewModel.setOnboardingStage(stage) },
                             onPauseToLimitedHome = {
-                                viewModel.pauseOnboardingToLimitedHome()
-                                activeTab = MainTab.HOME
-                                subRoute = SettingsSubRoute.NONE
+                                if (!requiresMandatoryOnboarding) {
+                                    subRoute = SettingsSubRoute.NONE
+                                }
                             },
                             permissionGateReport = permissionGateReport,
                             oemFamily = viewModel.oemFamily,
@@ -563,19 +716,39 @@ private fun QuietieAppShell(
                                 val pinned = QuietieMiniWidgetProvider.requestPinMiniWidget(context)
                                 if (!pinned) activeModal = PreviewModal.WidgetManualFallback
                             },
-                            isFirstLaunchFlow = !prefs.onboardingCompleted,
+                            onPinClassicWidget = {
+                                val pinned = com.example.poc.platform.QuietieClassicWidgetProvider.requestPinClassicWidget(context)
+                                if (!pinned) activeModal = PreviewModal.WidgetManualFallback
+                            },
+                            onPinProfilesWidget = {
+                                val pinned = com.example.poc.platform.QuietieProfilesWidgetProvider.requestPinProfilesWidget(context)
+                                if (!pinned) activeModal = PreviewModal.WidgetManualFallback
+                            },
+                            isFirstLaunchFlow = requiresMandatoryOnboarding,
+                            selectedLanguage = language,
+                            onSelectLanguage = { viewModel.setLanguage(it) },
+                            languageStepCompleted = prefs.onboardingLanguageChosen,
+                            onCompleteLanguageStep = { viewModel.setOnboardingLanguageChosen(true) },
+                            onReturnToLanguageStep = { viewModel.setOnboardingLanguageChosen(false) },
+                            onCancelDndVerification = { viewModel.cancelPendingPermissionVerification() },
+                            onRemovePerson = { personId -> viewModel.removePerson(personId) },
                         )
 
-                        SettingsSubRoute.APPEARANCE_LANGUAGE -> AppearanceLanguageView(
+                        SettingsSubRoute.APPEARANCE -> AppearanceView(
                             themeMode = themeMode,
                             language = language,
                             onSelectTheme = { viewModel.setThemeMode(it) },
-                            onSelectLanguage = { viewModel.setLanguage(it) },
                             onBack = { subRoute = SettingsSubRoute.NONE },
                             hasProAccess = entitlementEval.hasProAccess,
                             onRequirePro = { activeModal = PreviewModal.ProPurchase },
                             followSystemDark = prefs.followSystemDark,
                             onToggleFollowSystemDark = { viewModel.setFollowSystemDark(it) },
+                        )
+
+                        SettingsSubRoute.LANGUAGE -> LanguageView(
+                            language = language,
+                            onSelectLanguage = { viewModel.setLanguage(it) },
+                            onBack = { subRoute = SettingsSubRoute.NONE },
                         )
 
                         SettingsSubRoute.SOUNDS_HUB -> SoundsHubView(
@@ -610,6 +783,7 @@ private fun QuietieAppShell(
 
                         SettingsSubRoute.WIDGETS -> WidgetsPreviewView(
                             strings = strings,
+                            themeMode = themeMode,
                             onOpenConfigure = { subRoute = SettingsSubRoute.WIDGET_CONFIG },
                             onOpenManualFallback = { activeModal = PreviewModal.WidgetManualFallback },
                             onBack = { subRoute = SettingsSubRoute.NONE },
@@ -686,6 +860,16 @@ private fun QuietieAppShell(
                         SettingsSubRoute.PROFILE_EDITOR -> ProfileEditorView(
                             appsCount = apps.size,
                             peopleCount = people.size,
+                            onOpenApps = {
+                                subRoute = SettingsSubRoute.NONE
+                                activeTab = MainTab.HOME
+                                segment = HomeSegment.APPS
+                            },
+                            onOpenPeople = {
+                                subRoute = SettingsSubRoute.NONE
+                                activeTab = MainTab.HOME
+                                segment = HomeSegment.PEOPLE
+                            },
                             onOpenOtherRules = { activeModal = PreviewModal.OtherRules },
                             onSaveProfile = { name, startFrom ->
                                 val error = viewModel.createCustomProfile(name, startFrom)
@@ -765,7 +949,8 @@ private fun QuietieAppShell(
                                     viewModel.updateAppBehavior(appId, behavior)
                                     if (behavior == AlertBehavior.RING && !prefs.soundGuidanceShown) {
                                         viewModel.markSoundGuidanceShown()
-                                        val name = apps.firstOrNull { it.id == appId }?.name ?: "this app"
+                                        val name = apps.firstOrNull { it.id == appId }?.name
+                                            ?: language.tr("this app", "此应用", "此應用")
                                         activeModal = PreviewModal.SoundGuidance(name, isPerson = false)
                                     }
                                 },
@@ -813,6 +998,8 @@ private fun QuietieAppShell(
                                 activeProfileId = activeProfileId,
                                 profiles = profiles,
                                 strings = strings,
+                                appsCount = apps.size,
+                                peopleCount = people.size,
                                 onSelectProfile = { profile ->
                                     previewStateOverride = null
                                     viewModel.activateProfile(profile) {
@@ -866,7 +1053,11 @@ private fun QuietieAppShell(
                                         PreviewModal.ProPurchase
                                     }
                                 },
-                                onOpenStageAReview = { activeModal = PreviewModal.StageAReview },
+                                onOpenStageAReview = {
+                                    if (authorTestingAvailable) {
+                                        activeModal = PreviewModal.StageAReview
+                                    }
+                                },
                                 authorTestingAvailable = authorTestingAvailable,
                                 authorModeUnlocked = prefs.authorModeUnlocked,
                                 onOpenAuthorGate = { activeModal = PreviewModal.AuthorPinGate },
@@ -877,7 +1068,7 @@ private fun QuietieAppShell(
                 }
             }
 
-            if (subRoute == SettingsSubRoute.NONE) {
+            if (effectiveSubRoute == SettingsSubRoute.NONE) {
                 QuietieFloatingBottomDock(
                     activeTab = activeTab,
                     strings = strings,
@@ -891,6 +1082,7 @@ private fun QuietieAppShell(
                         .align(Alignment.BottomCenter)
                         .widthIn(max = 600.dp),
                 )
+            }
             }
         }
     }
@@ -961,6 +1153,7 @@ private fun QuietieAppShell(
                     strings = strings,
                     onToggleVip = { viewModel.togglePersonVip(person.id) },
                     onToggleOverrideSound = { viewModel.togglePersonOverrideSound(person.id) },
+                    onToggleRepeatCaller = { viewModel.togglePersonRepeatCaller(person.id) },
                     onUpdatePriorityLevel = { level -> viewModel.updatePersonPriorityLevel(person.id, level) },
                     onPriorityTick = { viewModel.playUiCue(AudioHapticPocAdapter.UiTactileCue.SOFT_TICK) },
                     onUpdateBehavior = { b -> viewModel.updatePersonBehavior(person.id, b) },
@@ -981,9 +1174,36 @@ private fun QuietieAppShell(
                             }
                         }
                     },
-                    onDismiss = { activeModal = null },
+                    onDismiss = {
+                        avatarStatusMessage = null
+                        activeModal = null
+                    },
                     callScreeningRoleHeld = envSnapshot.callScreeningRoleHeld,
                     onRequestCallScreeningRole = { launchCallScreeningRoleRequest() },
+                    onChoosePhotoFromGallery = { launchAvatarPhotoPicker(person.id) },
+                    onSyncPhotoFromContacts = { syncAvatarFromContacts(person.id) },
+                    onRemovePhoto = {
+                        avatarStatusMessage = null
+                        viewModel.removePersonAvatar(person.id)
+                    },
+                    onSelectMonogramTone = { toneKey ->
+                        avatarStatusMessage = null
+                        viewModel.updatePersonMonogramTone(person.id, toneKey)
+                    },
+                    avatarStatusMessage = avatarStatusMessage,
+                    onClearAvatarStatus = { avatarStatusMessage = null },
+                    onSaveProfile = { name, phone, phone2, relation, note ->
+                        viewModel.updatePersonProfile(
+                            personId = person.id,
+                            displayName = name,
+                            phoneNumber = phone,
+                            secondaryPhoneNumber = phone2,
+                            relationshipTag = relation,
+                            personalNote = note,
+                        )
+                    },
+                    onPreviewAlert = { viewModel.previewPersonAlert(person) },
+                    onStopPreview = { viewModel.stopAudioHaptics() },
                 )
             } else {
                 activeModal = null
@@ -1171,7 +1391,7 @@ private fun QuietieAppShell(
         )
 
         PreviewModal.QuickDndAccess -> DndPermissionGateSheet(
-            actionSummary = pendingDndAction?.label ?: "Quiet mode",
+            actionSummary = QuietieLocalization.pendingDndActionLabel(pendingDndAction, language),
             dndRecord = permissionGateReport.record(ManagedPermission.DND_CORE),
             oemFamily = viewModel.oemFamily,
             functionalCheckResult = functionalCheckResult,
