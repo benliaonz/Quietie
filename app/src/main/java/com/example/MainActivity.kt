@@ -146,6 +146,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            var appearancePreviewMode by remember { mutableStateOf<QuietieThemeMode?>(null) }
+            val effectiveThemeMode = appearancePreviewMode ?: themeMode
+
             LaunchedEffect(themeMode, prefs.initialSeedDone) {
                 if (prefs.initialSeedDone) {
                     viewModel.syncWidgetTheme(themeMode)
@@ -153,7 +156,7 @@ class MainActivity : ComponentActivity() {
             }
 
             SideEffect {
-                val style = if (themeMode.isDark) {
+                val style = if (effectiveThemeMode.isDark) {
                     SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
@@ -165,11 +168,13 @@ class MainActivity : ComponentActivity() {
                 runCatching { QuietieLanguage.valueOf(prefs.languageCode) }.getOrDefault(QuietieLanguage.EN)
             }
 
-            QuietieTheme(mode = themeMode) {
+            QuietieTheme(mode = effectiveThemeMode) {
                 CompositionLocalProvider(LocalQuietieLanguage provides appLanguage) {
                     QuietieAppShell(
                         viewModel = viewModel,
                         themeMode = themeMode,
+                        previewThemeMode = appearancePreviewMode,
+                        onPreviewTheme = { appearancePreviewMode = it },
                         openHealthCheckInitially = openHealthCheckOnLaunch,
                     )
                 }
@@ -182,6 +187,8 @@ class MainActivity : ComponentActivity() {
 private fun QuietieAppShell(
     viewModel: QuietieViewModel,
     themeMode: QuietieThemeMode,
+    previewThemeMode: QuietieThemeMode?,
+    onPreviewTheme: (QuietieThemeMode?) -> Unit,
     openHealthCheckInitially: Boolean,
 ) {
     val context = LocalContext.current
@@ -207,6 +214,8 @@ private fun QuietieAppShell(
     val permissionGateReport by viewModel.permissionGateReport.collectAsStateWithLifecycle()
     val functionalCheckResult by viewModel.functionalCheckResult.collectAsStateWithLifecycle()
     val revokedAlertPending by viewModel.revokedAlertPending.collectAsStateWithLifecycle()
+    val resolvedRoutes by viewModel.resolvedRoutes.collectAsStateWithLifecycle()
+    val permissionSimulation by viewModel.permissionSimulation.collectAsStateWithLifecycle()
 
     val language = remember(prefs.languageCode) {
         runCatching { QuietieLanguage.valueOf(prefs.languageCode) }.getOrDefault(QuietieLanguage.EN)
@@ -447,16 +456,22 @@ private fun QuietieAppShell(
     val callScreeningRoleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
-        viewModel.refreshProbes()
-        viewModel.onSystemDndChangedExternally()
+        viewModel.onCallScreeningActivityResult()
     }
 
     fun launchCallScreeningRoleRequest() {
         val route = viewModel.preparePermissionRoute(ManagedPermission.CALL_SCREENING)
         val intent = route.intent
         if (intent != null) {
-            runCatching { callScreeningRoleLauncher.launch(intent) }
+            val launched = runCatching {
+                callScreeningRoleLauncher.launch(intent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                viewModel.markPermissionLaunchFailed(ManagedPermission.CALL_SCREENING)
+            }
         } else {
+            viewModel.markPermissionLaunchFailed(ManagedPermission.CALL_SCREENING)
             coroutineScope.launch {
                 snackbarHostState.showSnackbar(
                     language.tr(
@@ -534,6 +549,7 @@ private fun QuietieAppShell(
         val route = viewModel.preparePermissionRoute(permission)
         val launched = viewModel.coordinator.intentRouter.launchRouteSafely(route)
         if (!launched) {
+            viewModel.markPermissionLaunchFailed(permission)
             coroutineScope.launch {
                 snackbarHostState.showSnackbar(
                     language.tr(
@@ -623,6 +639,9 @@ private fun QuietieAppShell(
     }
 
     BackHandler(enabled = effectiveSubRoute != SettingsSubRoute.NONE && effectiveSubRoute != SettingsSubRoute.ONBOARDING) {
+        if (subRoute == SettingsSubRoute.APPEARANCE) {
+            onPreviewTheme(null)
+        }
         subRoute = when (subRoute) {
             SettingsSubRoute.RECENT_ACTIVITY -> SettingsSubRoute.HEALTH_CHECK
             SettingsSubRoute.WIDGET_CONFIG -> SettingsSubRoute.WIDGETS
@@ -728,6 +747,23 @@ private fun QuietieAppShell(
                             selectedLanguage = language,
                             onSelectLanguage = { viewModel.setLanguage(it) },
                             languageStepCompleted = prefs.onboardingLanguageChosen,
+                            resolvedDndRouteKind = resolvedRoutes[ManagedPermission.DND_CORE]?.routeKind,
+                            onExitSetupKeepProgress = {
+                                if (requiresMandatoryOnboarding) {
+                                    (context as? android.app.Activity)?.finish()
+                                } else {
+                                    subRoute = SettingsSubRoute.NONE
+                                }
+                            },
+                            onOpenDiagnostics = if (!requiresMandatoryOnboarding) {
+                                { subRoute = SettingsSubRoute.HEALTH_CHECK }
+                            } else null,
+                            activeSimulationLabel = if (authorTestingAvailable && permissionSimulation.active) {
+                                permissionSimulation.activeScenarioLabel
+                            } else null,
+                            onResetSimulation = if (authorTestingAvailable) {
+                                { viewModel.resetPermissionSimulation() }
+                            } else null,
                             onCompleteLanguageStep = { viewModel.setOnboardingLanguageChosen(true) },
                             onReturnToLanguageStep = { viewModel.setOnboardingLanguageChosen(false) },
                             onCancelDndVerification = { viewModel.cancelPendingPermissionVerification() },
@@ -738,11 +774,16 @@ private fun QuietieAppShell(
                             themeMode = themeMode,
                             language = language,
                             onSelectTheme = { viewModel.setThemeMode(it) },
-                            onBack = { subRoute = SettingsSubRoute.NONE },
+                            onBack = {
+                                onPreviewTheme(null)
+                                subRoute = SettingsSubRoute.NONE
+                            },
                             hasProAccess = entitlementEval.hasProAccess,
                             onRequirePro = { activeModal = PreviewModal.ProPurchase },
                             followSystemDark = prefs.followSystemDark,
                             onToggleFollowSystemDark = { viewModel.setFollowSystemDark(it) },
+                            previewThemeMode = previewThemeMode,
+                            onPreviewTheme = onPreviewTheme,
                         )
 
                         SettingsSubRoute.LANGUAGE -> LanguageView(
@@ -1403,6 +1444,7 @@ private fun QuietieAppShell(
             },
             supportsDirectRuleSettings = supportsDirectRuleSettings,
             strings = strings,
+            resolvedRouteKind = resolvedRoutes[ManagedPermission.DND_CORE]?.routeKind,
             onDismiss = {
                 viewModel.clearPendingDndAction()
                 activeModal = null
@@ -1497,6 +1539,13 @@ private fun QuietieAppShell(
             onSelectPro = { viewModel.unlockProLifetimeDemo() },
             onLockAuthorMode = { viewModel.lockAuthorMode() },
             onDismiss = { activeModal = null },
+            permissionSimulation = permissionSimulation,
+            onApplyPermissionSimulation = { sim -> viewModel.applyPermissionSimulation(sim) },
+            onResetPermissionSimulation = { viewModel.resetPermissionSimulation() },
+            onSimulateExitAndResume = { stage ->
+                viewModel.simulateExitAndResumeOnboarding(stage)
+                subRoute = SettingsSubRoute.ONBOARDING
+            },
         )
 
         PreviewModal.TrialExpiry -> TrialExpirySheet(

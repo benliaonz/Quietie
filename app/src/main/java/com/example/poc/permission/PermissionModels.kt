@@ -98,6 +98,14 @@ data class LayeredVerificationSnapshot(
     val levelCDetail: String,
 )
 
+enum class PermissionRouteKind {
+    NATIVE_DIALOG,
+    DIRECT_PERMISSION_TOGGLE,
+    PERMISSION_APP_LIST,
+    APP_INFO_FALLBACK,
+    UNAVAILABLE,
+}
+
 enum class FailureCategory {
     NONE,
     PERMISSION_NOT_GRANTED,
@@ -107,6 +115,8 @@ enum class FailureCategory {
     MANUFACTURER_RESTRICTION,
     UNSUPPORTED_DESTINATION,
     FUNCTIONAL_EXECUTION_FAILURE,
+    SETTINGS_LAUNCH_FAILED,
+    SYNC_DELAYED,
 }
 
 data class PermissionGateRecord(
@@ -119,6 +129,7 @@ data class PermissionGateRecord(
     val failureCategory: FailureCategory = FailureCategory.NONE,
     val retryCount: Int = 0,
     val lastCheckedMillis: Long = 0L,
+    val routeKind: PermissionRouteKind? = null,
 )
 
 data class PermissionGateReport(
@@ -217,6 +228,14 @@ data class PermissionVerificationInputs(
     val usageAccessGranted: Boolean = false,
     val usageAccessIntentAvailable: Boolean = true,
     val nowMillis: Long = System.currentTimeMillis(),
+    val dndSettingsLaunchFailed: Boolean = false,
+    val dndSyncDelayed: Boolean = false,
+    val dndRouteKind: PermissionRouteKind? = null,
+    val listenerRouteKind: PermissionRouteKind? = null,
+    val callScreeningRetryCount: Int = 0,
+    val callScreeningLaunchFailed: Boolean = false,
+    val callScreeningRouteKind: PermissionRouteKind? = null,
+    val usageRouteKind: PermissionRouteKind? = null,
 )
 
 /**
@@ -275,9 +294,15 @@ object PermissionVerificationGate {
                     levelBDetail = "Checking Quietie AutomaticZenRule...",
                     levelCDetail = "Confirming safe rule state...",
                 ),
-                summary = "Verifying Do Not Disturb access and Quietie rule readiness...",
+                summary = if (input.dndSyncDelayed) {
+                    "Android is still syncing Do Not Disturb status. Checking again..."
+                } else {
+                    "Verifying Do Not Disturb access and Quietie rule readiness..."
+                },
+                failureCategory = if (input.dndSyncDelayed) FailureCategory.SYNC_DELAYED else FailureCategory.NONE,
                 retryCount = input.dndRetryCount,
                 lastCheckedMillis = input.nowMillis,
+                routeKind = input.dndRouteKind,
             )
         }
 
@@ -298,27 +323,31 @@ object PermissionVerificationGate {
                 summary = "Turn on Quietie in Android Do Not Disturb settings, then return.",
                 retryCount = input.dndRetryCount,
                 lastCheckedMillis = input.nowMillis,
+                routeKind = input.dndRouteKind,
             )
         }
 
         if (!input.dndGranted) {
             val state = when {
-                !input.dndIntentAvailable -> PermissionState.UNAVAILABLE
+                input.dndSettingsLaunchFailed || !input.dndIntentAvailable -> PermissionState.UNAVAILABLE
                 input.dndPreviouslyGranted -> PermissionState.REVOKED
                 input.dndRetryCount > 0 -> PermissionState.DENIED
                 else -> PermissionState.NOT_GRANTED
             }
-            val failure = when (state) {
-                PermissionState.UNAVAILABLE -> FailureCategory.UNSUPPORTED_DESTINATION
-                PermissionState.REVOKED -> FailureCategory.PERMISSION_REVOKED
+            val failure = when {
+                input.dndSettingsLaunchFailed -> FailureCategory.SETTINGS_LAUNCH_FAILED
+                state == PermissionState.UNAVAILABLE -> FailureCategory.UNSUPPORTED_DESTINATION
+                state == PermissionState.REVOKED -> FailureCategory.PERMISSION_REVOKED
                 else -> FailureCategory.PERMISSION_NOT_GRANTED
             }
-            val summary = when (state) {
-                PermissionState.REVOKED ->
+            val summary = when {
+                input.dndSettingsLaunchFailed ->
+                    "Could not open Android's Do Not Disturb settings automatically. Follow the manual steps below."
+                state == PermissionState.REVOKED ->
                     "Do Not Disturb access was turned off in Android Settings. Your apps and people are safely kept."
-                PermissionState.DENIED ->
+                state == PermissionState.DENIED ->
                     "Quietie still needs Do Not Disturb access before Quiet mode can work."
-                PermissionState.UNAVAILABLE ->
+                state == PermissionState.UNAVAILABLE ->
                     "Could not open Android's Do Not Disturb settings automatically. Follow the manual guide."
                 else ->
                     "Allow Do Not Disturb access so Quietie can manage its own Quiet rule."
@@ -340,6 +369,7 @@ object PermissionVerificationGate {
                 failureCategory = failure,
                 retryCount = input.dndRetryCount,
                 lastCheckedMillis = input.nowMillis,
+                routeKind = input.dndRouteKind,
             )
         }
 
@@ -542,6 +572,48 @@ object PermissionVerificationGate {
     }
 
     private fun evaluateCallScreening(input: PermissionVerificationInputs): PermissionGateRecord {
+        if (input.verifyingPermission == ManagedPermission.CALL_SCREENING) {
+            return PermissionGateRecord(
+                permission = ManagedPermission.CALL_SCREENING,
+                tier = PermissionTier.TIER_2_FEATURE_DEPENDENT,
+                state = PermissionState.VERIFYING,
+                readiness = FeatureReadiness.CHECK_REQUIRED,
+                layers = LayeredVerificationSnapshot(
+                    levelAPermission = if (input.callScreeningRoleHeld) VerificationLayerStatus.PASSED else VerificationLayerStatus.PENDING,
+                    levelBServiceOrRule = VerificationLayerStatus.PENDING,
+                    levelCFunctional = VerificationLayerStatus.USER_ASSISTED,
+                    levelADetail = "Checking Android Call Screening role...",
+                    levelBDetail = "Confirming QuietieCallScreeningService...",
+                    levelCDetail = "Real cellular call test required",
+                ),
+                summary = "Confirming Caller Control role status...",
+                retryCount = input.callScreeningRetryCount,
+                lastCheckedMillis = input.nowMillis,
+                routeKind = input.callScreeningRouteKind,
+            )
+        }
+
+        if (input.requestingPermission == ManagedPermission.CALL_SCREENING) {
+            return PermissionGateRecord(
+                permission = ManagedPermission.CALL_SCREENING,
+                tier = PermissionTier.TIER_2_FEATURE_DEPENDENT,
+                state = PermissionState.REQUESTING,
+                readiness = FeatureReadiness.SETUP_REQUIRED,
+                layers = LayeredVerificationSnapshot(
+                    levelAPermission = VerificationLayerStatus.PENDING,
+                    levelBServiceOrRule = VerificationLayerStatus.PENDING,
+                    levelCFunctional = VerificationLayerStatus.USER_ASSISTED,
+                    levelADetail = "Waiting for Android Call Screening confirmation",
+                    levelBDetail = "Will verify automatically on return",
+                    levelCDetail = "Real cellular call test required",
+                ),
+                summary = "Confirm Quietie in the system Call Screening prompt.",
+                retryCount = input.callScreeningRetryCount,
+                lastCheckedMillis = input.nowMillis,
+                routeKind = input.callScreeningRouteKind,
+            )
+        }
+
         if (!input.callScreeningRoleAvailable) {
             return PermissionGateRecord(
                 permission = ManagedPermission.CALL_SCREENING,
@@ -559,6 +631,7 @@ object PermissionVerificationGate {
                 summary = "Call Screening role is not offered by this device. Starred-caller DND applies.",
                 failureCategory = FailureCategory.UNSUPPORTED_DESTINATION,
                 lastCheckedMillis = input.nowMillis,
+                routeKind = PermissionRouteKind.UNAVAILABLE,
             )
         }
 
@@ -578,29 +651,62 @@ object PermissionVerificationGate {
                 ),
                 summary = "Active for per-contact Ring, Vibrate-only, and Silent incoming calls.",
                 lastCheckedMillis = input.nowMillis,
+                routeKind = input.callScreeningRouteKind ?: PermissionRouteKind.NATIVE_DIALOG,
             )
         }
 
-        val state = if (input.callScreeningRequiredByFeatures) PermissionState.NOT_GRANTED else PermissionState.NOT_REQUIRED
+        if (input.callScreeningLaunchFailed) {
+            return PermissionGateRecord(
+                permission = ManagedPermission.CALL_SCREENING,
+                tier = PermissionTier.TIER_2_FEATURE_DEPENDENT,
+                state = PermissionState.UNAVAILABLE,
+                readiness = FeatureReadiness.SETUP_REQUIRED,
+                layers = LayeredVerificationSnapshot(
+                    levelAPermission = VerificationLayerStatus.FAILED,
+                    levelBServiceOrRule = VerificationLayerStatus.PENDING,
+                    levelCFunctional = VerificationLayerStatus.USER_ASSISTED,
+                    levelADetail = "Could not launch the system Call Screening dialog",
+                    levelBDetail = "Try again or check Default Apps in Android Settings",
+                    levelCDetail = "Real cellular call test required",
+                ),
+                summary = "Could not open the system Call Screening prompt. You can retry or open Settings manually.",
+                failureCategory = FailureCategory.SETTINGS_LAUNCH_FAILED,
+                retryCount = input.callScreeningRetryCount,
+                lastCheckedMillis = input.nowMillis,
+                routeKind = input.callScreeningRouteKind ?: PermissionRouteKind.UNAVAILABLE,
+            )
+        }
+
+        val state = when {
+            input.callScreeningRetryCount > 0 -> PermissionState.DENIED
+            input.callScreeningRequiredByFeatures -> PermissionState.NOT_GRANTED
+            else -> PermissionState.NOT_REQUIRED
+        }
         return PermissionGateRecord(
             permission = ManagedPermission.CALL_SCREENING,
             tier = PermissionTier.TIER_2_FEATURE_DEPENDENT,
             state = state,
-            readiness = if (input.callScreeningRequiredByFeatures) FeatureReadiness.SETUP_REQUIRED else FeatureReadiness.READY,
+            readiness = if (state == PermissionState.NOT_REQUIRED) FeatureReadiness.READY else FeatureReadiness.SETUP_REQUIRED,
             layers = LayeredVerificationSnapshot(
-                levelAPermission = if (input.callScreeningRequiredByFeatures) VerificationLayerStatus.FAILED else VerificationLayerStatus.NOT_APPLICABLE,
+                levelAPermission = if (state == PermissionState.NOT_REQUIRED) VerificationLayerStatus.NOT_APPLICABLE else VerificationLayerStatus.FAILED,
                 levelBServiceOrRule = VerificationLayerStatus.PENDING,
                 levelCFunctional = VerificationLayerStatus.USER_ASSISTED,
                 levelADetail = "Enable via 1-tap Android Caller ID & spam role dialog",
                 levelBDetail = "Required when setting contacts to Vibrate or Silent",
                 levelCDetail = "Real cellular call test required",
             ),
-            summary = if (input.callScreeningRequiredByFeatures) {
-                "Enable Caller Control so Vibrate-only and Silent contact rules apply to incoming calls."
-            } else {
-                "Only needed if you set contacts to Vibrate-only or Silent during Quiet."
+            summary = when {
+                state == PermissionState.DENIED ->
+                    "Caller Control wasn't enabled yet. Tap below to confirm in Android's dialog."
+                input.callScreeningRequiredByFeatures ->
+                    "Enable Caller Control so Vibrate-only and Silent contact rules apply to incoming calls."
+                else ->
+                    "Only needed if you set contacts to Vibrate-only or Silent during Quiet."
             },
+            failureCategory = if (state == PermissionState.DENIED) FailureCategory.PERMISSION_NOT_GRANTED else FailureCategory.NONE,
+            retryCount = input.callScreeningRetryCount,
             lastCheckedMillis = input.nowMillis,
+            routeKind = input.callScreeningRouteKind ?: PermissionRouteKind.NATIVE_DIALOG,
         )
     }
 

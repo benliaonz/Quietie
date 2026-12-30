@@ -14,6 +14,12 @@ data class PermissionIntentRoute(
     val isDirectAppDestination: Boolean,
     val isAvailable: Boolean,
     val fallbackUsed: Boolean,
+    val routeKind: PermissionRouteKind = when {
+        !isAvailable -> PermissionRouteKind.UNAVAILABLE
+        isDirectAppDestination -> PermissionRouteKind.DIRECT_PERMISSION_TOGGLE
+        fallbackUsed -> PermissionRouteKind.APP_INFO_FALLBACK
+        else -> PermissionRouteKind.PERMISSION_APP_LIST
+    },
 )
 
 /**
@@ -35,6 +41,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = false,
                 isAvailable = true,
                 fallbackUsed = false,
+                routeKind = PermissionRouteKind.PERMISSION_APP_LIST,
             )
         }
         return resolveAppDetailsFallback("Android App Info (DND fallback)")
@@ -71,6 +78,7 @@ class PermissionIntentRouter(private val context: Context) {
                     isDirectAppDestination = true,
                     isAvailable = true,
                     fallbackUsed = false,
+                    routeKind = PermissionRouteKind.DIRECT_PERMISSION_TOGGLE,
                 )
             }
         }
@@ -80,6 +88,7 @@ class PermissionIntentRouter(private val context: Context) {
             isDirectAppDestination = false,
             isAvailable = false,
             fallbackUsed = false,
+            routeKind = PermissionRouteKind.UNAVAILABLE,
         )
     }
 
@@ -102,6 +111,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = true,
                 isAvailable = true,
                 fallbackUsed = false,
+                routeKind = PermissionRouteKind.DIRECT_PERMISSION_TOGGLE,
             )
         }
 
@@ -115,6 +125,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = false,
                 isAvailable = true,
                 fallbackUsed = true,
+                routeKind = PermissionRouteKind.PERMISSION_APP_LIST,
             )
         }
 
@@ -141,6 +152,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = true,
                 isAvailable = true,
                 fallbackUsed = false,
+                routeKind = PermissionRouteKind.NATIVE_DIALOG,
             )
         } else {
             PermissionIntentRoute(
@@ -149,6 +161,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = false,
                 isAvailable = false,
                 fallbackUsed = false,
+                routeKind = PermissionRouteKind.UNAVAILABLE,
             )
         }
     }
@@ -168,6 +181,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = true,
                 isAvailable = true,
                 fallbackUsed = false,
+                routeKind = PermissionRouteKind.DIRECT_PERMISSION_TOGGLE,
             )
         }
 
@@ -181,6 +195,7 @@ class PermissionIntentRouter(private val context: Context) {
                 isDirectAppDestination = false,
                 isAvailable = true,
                 fallbackUsed = true,
+                routeKind = PermissionRouteKind.PERMISSION_APP_LIST,
             )
         }
 
@@ -201,12 +216,14 @@ class PermissionIntentRouter(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val available = canResolve(appDetails)
+        // Generic App Info is NOT a direct permission toggle page.
         return PermissionIntentRoute(
             intent = if (available) appDetails else null,
             destinationLabel = label,
-            isDirectAppDestination = available,
+            isDirectAppDestination = false,
             isAvailable = available,
             fallbackUsed = true,
+            routeKind = if (available) PermissionRouteKind.APP_INFO_FALLBACK else PermissionRouteKind.UNAVAILABLE,
         )
     }
 

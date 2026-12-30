@@ -80,10 +80,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.poc.permission.DeviceCompatibilityAdvisor
 import com.example.poc.permission.DeviceOemFamily
+import com.example.poc.permission.FailureCategory
 import com.example.poc.permission.FunctionalCheckResult
 import com.example.poc.permission.ManagedPermission
 import com.example.poc.permission.OnboardingStage
 import com.example.poc.permission.PermissionGateReport
+import com.example.poc.permission.PermissionRouteKind
 import com.example.poc.permission.PermissionState
 import com.example.ui.theme.LocalQuietieColors
 import kotlinx.coroutines.delay
@@ -138,6 +140,11 @@ fun OnboardingPreviewView(
     onCompleteLanguageStep: () -> Unit = {},
     onReturnToLanguageStep: () -> Unit = {},
     onCancelDndVerification: () -> Unit = {},
+    resolvedDndRouteKind: PermissionRouteKind? = null,
+    onExitSetupKeepProgress: (() -> Unit)? = null,
+    onOpenDiagnostics: (() -> Unit)? = null,
+    activeSimulationLabel: String? = null,
+    onResetSimulation: (() -> Unit)? = null,
 ) {
     val extra = LocalQuietieColors.current
     val lang = selectedLanguage
@@ -158,6 +165,9 @@ fun OnboardingPreviewView(
     val callRecord = permissionGateReport?.record(ManagedPermission.CALL_SCREENING)
     val usageRecord = permissionGateReport?.record(ManagedPermission.USAGE_ACCESS)
     val dndCopy = remember(dndRecord, lang) { dndRecord?.let { QuietieLocalization.permissionRecord(it, lang) } }
+    val effectiveDndRouteKind = resolvedDndRouteKind
+        ?: dndRecord?.routeKind
+        ?: PermissionRouteKind.PERMISSION_APP_LIST
 
     val isDndReady = dndRecord?.state == PermissionState.READY || (dndRecord == null && dndGranted)
     val isDndVerifying = dndRecord?.state == PermissionState.VERIFYING
@@ -169,6 +179,7 @@ fun OnboardingPreviewView(
         dndRecord?.state == PermissionState.FUNCTION_CHECK_REQUIRED
     val isCallControlReady = callRecord?.state == PermissionState.READY
     val isCallControlUnavailable = callRecord?.state == PermissionState.UNAVAILABLE
+    val isCallControlVerifying = callRecord?.state == PermissionState.VERIFYING
 
     fun goBackOneStep() {
         when {
@@ -209,27 +220,38 @@ fun OnboardingPreviewView(
     var vibrationTested by remember { mutableStateOf(false) }
     var testFeedback by remember { mutableStateOf<String?>(null) }
 
-    // Auto-advance from Stage 2 as soon as DND is freshly verified (zero redundant "I granted" tap)
+    // Auto-advance from Stage 2 with gentle green check animation (~700ms) and double-advance guard
     var sawNonReadyInStage2 by remember { mutableStateOf(false) }
+    var hasAutoAdvancedStage2 by remember { mutableStateOf(false) }
     LaunchedEffect(activeStage, isDndReady, isLanguageStep) {
-        if (!isLanguageStep && activeStage == OnboardingStage.ENABLE_CORE_DND) {
+        if (activeStage != OnboardingStage.ENABLE_CORE_DND) {
+            hasAutoAdvancedStage2 = false
+        } else if (!isLanguageStep) {
             if (!isDndReady) {
                 sawNonReadyInStage2 = true
-            } else if (sawNonReadyInStage2) {
+                hasAutoAdvancedStage2 = false
+            } else if (sawNonReadyInStage2 && !hasAutoAdvancedStage2) {
+                hasAutoAdvancedStage2 = true
+                delay(700L)
                 goTo(OnboardingStage.MY_APPS)
             }
         }
     }
 
-    // Auto-advance from Call Control mandatory step right after 1-tap role grant
+    // Auto-advance from Call Control mandatory step (~700ms) with double-advance guard
     var sawNonReadyInCallControl by remember { mutableStateOf(false) }
+    var hasAutoAdvancedCallControl by remember { mutableStateOf(false) }
     var callControlAttempted by remember { mutableStateOf(false) }
     LaunchedEffect(activeStage, isCallControlReady, isLanguageStep) {
-        if (!isLanguageStep && activeStage == OnboardingStage.ENABLE_CALL_CONTROL) {
+        if (activeStage != OnboardingStage.ENABLE_CALL_CONTROL) {
+            hasAutoAdvancedCallControl = false
+        } else if (!isLanguageStep) {
             if (!isCallControlReady) {
                 sawNonReadyInCallControl = true
-            } else if (sawNonReadyInCallControl) {
-                delay(650)
+                hasAutoAdvancedCallControl = false
+            } else if (sawNonReadyInCallControl && !hasAutoAdvancedCallControl) {
+                hasAutoAdvancedCallControl = true
+                delay(700L)
                 goTo(OnboardingStage.VERIFY_AND_FINISH)
             }
         }
@@ -498,7 +520,8 @@ fun OnboardingPreviewView(
                             ) {
                                 when {
                                     isDndVerifying -> {
-                                        Spacer(modifier = Modifier.height(28.dp))
+                                        val isSyncDelayed = dndRecord?.failureCategory == FailureCategory.SYNC_DELAYED
+                                        Spacer(modifier = Modifier.height(22.dp))
                                         CircularProgressIndicator(
                                             color = extra.primaryButtonBg,
                                             strokeWidth = 3.dp,
@@ -506,24 +529,42 @@ fun OnboardingPreviewView(
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         OnboardingStepHeader(
-                                            title = tr("Verifying Quiet readiness", "正在核验勿扰就绪状态", "正在核驗勿擾就緒狀態"),
-                                            subtitle = tr(
-                                                "Confirming Android permission and Quietie's dedicated rule...",
-                                                "正在确认系统勿扰授权与 Quietie 专属规则…",
-                                                "正在確認系統勿擾授權與 Quietie 專屬規則…",
-                                            ),
+                                            title = if (isSyncDelayed) {
+                                                tr("Syncing with Android…", "正在等待系统同步…", "正在等待系統同步…")
+                                            } else {
+                                                tr("Verifying Quiet readiness", "正在核验勿扰就绪状态", "正在核驗勿擾就緒狀態")
+                                            },
+                                            subtitle = if (isSyncDelayed) {
+                                                tr(
+                                                    "Some devices take a moment to update after toggling. Checking automatically…",
+                                                    "部分机型切换开关后需要片刻同步，正在自动复检…",
+                                                    "部分機型切換開關後需要片刻同步，正在自動複檢…",
+                                                )
+                                            } else {
+                                                tr(
+                                                    "Confirming Android permission and Quietie's dedicated rule...",
+                                                    "正在确认系统勿扰授权与 Quietie 专属规则…",
+                                                    "正在確認系統勿擾授權與 Quietie 專屬規則…",
+                                                )
+                                            },
                                         )
+                                        if (!activeSimulationLabel.isNullOrBlank() && onResetSimulation != null) {
+                                            SimulationActiveBanner(
+                                                label = activeSimulationLabel,
+                                                onReset = onResetSimulation,
+                                            )
+                                        }
                                     }
 
                                     isDndReady -> {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        DndShieldMistHero(size = 132.dp)
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        PermissionVerifiedCelebration(size = 96.dp, playHaptic = true)
                                         OnboardingStepHeader(
                                             title = tr("Quiet permission ready", "安静权限已就绪", "安靜權限已就緒"),
                                             subtitle = tr(
-                                                "Quietie's own Android 15+ rule is active. Your other modes remain untouched.",
-                                                "Quietie 专属勿扰规则已就绪，不会影响你手机原有的其他模式或日程。",
-                                                "Quietie 專屬勿擾規則已就緒，不會影響你手機原有的其他模式或排程。",
+                                                "Verified! Moving to the next step automatically…",
+                                                "已核验通过，即将自动进入下一步…",
+                                                "已核驗通過，即將自動進入下一步…",
                                             ),
                                         )
                                         FrostedZenCard(
@@ -537,7 +578,7 @@ fun OnboardingPreviewView(
 
                                     isDndRestricted -> {
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        DndShieldMistHero(size = 128.dp)
+                                        DndShieldMistHero(size = 112.dp)
                                         OnboardingStepHeader(
                                             title = tr("Quietie's rule is turned off", "Quietie 的系统规则已暂停", "Quietie 的系統規則已暫停"),
                                             subtitle = tr(
@@ -546,11 +587,19 @@ fun OnboardingPreviewView(
                                                 "Quietie 尊重你的系統設定，不會私自覆寫已手動暫停的規則。請前往系統設定重新開啟。",
                                             ),
                                         )
+                                        if (dndRecord != null) {
+                                            ProgressiveFailureRecoveryCard(
+                                                record = dndRecord,
+                                                oemFamily = oemFamily,
+                                                onRetry = onOpenQuietieRuleSettings,
+                                                onOpenDiagnostics = onOpenDiagnostics,
+                                            )
+                                        }
                                     }
 
                                     isDndFunctionalIssue -> {
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        DndShieldMistHero(size = 128.dp)
+                                        DndShieldMistHero(size = 112.dp)
                                         OnboardingStepHeader(
                                             title = tr("Confirm Quiet readiness", "确认安静规则状态", "確認安靜規則狀態"),
                                             subtitle = functionalCheckResult?.let { QuietieLocalization.functionalCheckDetail(it, lang) }
@@ -566,39 +615,62 @@ fun OnboardingPreviewView(
                                     }
 
                                     else -> {
-                                        // Default NOT_GRANTED / recovery state
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        DndShieldMistHero(size = 132.dp)
+                                        if (!activeSimulationLabel.isNullOrBlank() && onResetSimulation != null) {
+                                            SimulationActiveBanner(
+                                                label = activeSimulationLabel,
+                                                onReset = onResetSimulation,
+                                            )
+                                        }
+                                        // Adaptive visual guidance driven by the REAL resolved Settings route
                                         OnboardingStepHeader(
-                                            title = if (isDndRecovery) {
-                                                tr("One more step", "还差一步", "還差一步")
-                                            } else {
-                                                tr("Enable Quiet permission", "开启安静权限", "開啟安靜權限")
+                                            title = when {
+                                                dndRecord?.failureCategory == FailureCategory.SETTINGS_LAUNCH_FAILED ->
+                                                    tr("Open Settings manually", "请手动打开系统设置", "請手動開啟系統設定")
+                                                isDndRecovery ->
+                                                    tr("One more step", "还差一步", "還差一步")
+                                                else ->
+                                                    tr("Enable Quiet permission", "开启安静权限", "開啟安靜權限")
                                             },
-                                            subtitle = if (isDndRecovery) {
-                                                tr(
-                                                    "Do Not Disturb access isn't enabled yet. Follow the 3 quick taps below.",
-                                                    "尚未开启勿扰权限，按下方 3 步打开后返回即可自动继续。",
-                                                    "尚未開啟勿擾權限，按下方 3 步開啟後返回即可自動繼續。",
-                                                )
-                                            } else {
-                                                tr(
-                                                    "Quietie creates its own Android 15+ rule without touching your other modes.",
-                                                    "创建专属 Android 15+ 勿扰规则，不影响原有模式。",
-                                                    "建立專屬 Android 15+ 勿擾規則，不影響原有模式。",
-                                                )
+                                            subtitle = when {
+                                                dndRecord?.failureCategory == FailureCategory.SETTINGS_LAUNCH_FAILED ->
+                                                    tr(
+                                                        "This device blocked auto-navigation. Follow the path below, then return.",
+                                                        "当前设备阻止了自动跳转，请按下方路径开启后返回。",
+                                                        "目前裝置阻止了自動跳轉，請按下方路徑開啟後返回。",
+                                                    )
+                                                isDndRecovery ->
+                                                    tr(
+                                                        "Do Not Disturb access is required for Quiet mode to work.",
+                                                        "勿扰权限是安静模式生效的必要条件，开启后返回即可自动继续。",
+                                                        "勿擾權限是安靜模式生效的必要條件，開啟後返回即可自動繼續。",
+                                                    )
+                                                else ->
+                                                    tr(
+                                                        "Required so Quietie can create its own Android 15+ rule without changing your other modes.",
+                                                        "必须开启，Quietie 将创建专属勿扰规则，不会影响原有模式。",
+                                                        "必須開啟，Quietie 將建立專屬勿擾規則，不會影響原有模式。",
+                                                    )
                                             },
                                         )
-                                        FrostedNumberedStepsCard(
-                                            steps = listOf(
-                                                tr("Find and tap Quietie in Do Not Disturb list", "在勿扰权限列表中找到并轻点 Quietie", "在勿擾權限清單中找到並輕點 Quietie"),
-                                                tr("Turn Allow Do Not Disturb ON", "打开「允许勿扰权限」开关", "開啟「允許勿擾權限」開關"),
-                                                tr("Return — setup continues automatically", "返回 Quietie，自动进入下一步", "返回 Quietie，自動進入下一步"),
-                                            ),
+                                        AdaptivePermissionRouteGuide(
+                                            routeKind = effectiveDndRouteKind,
+                                            forceExpandedList = (dndRecord?.retryCount ?: 0) >= 2 &&
+                                                effectiveDndRouteKind != PermissionRouteKind.UNAVAILABLE &&
+                                                effectiveDndRouteKind != PermissionRouteKind.APP_INFO_FALLBACK,
                                         )
+                                        if (dndRecord != null &&
+                                            (dndRecord.retryCount > 0 || isDndRecovery || dndRecord.failureCategory == FailureCategory.SETTINGS_LAUNCH_FAILED)
+                                        ) {
+                                            ProgressiveFailureRecoveryCard(
+                                                record = dndRecord,
+                                                oemFamily = oemFamily,
+                                                onRetry = onOpenDndSettings,
+                                                onOpenDiagnostics = onOpenDiagnostics,
+                                            )
+                                        }
                                         OemGuidanceCard(
                                             spec = oemSpec,
-                                            initiallyExpanded = isDndRecovery,
+                                            initiallyExpanded = isDndRecovery || (dndRecord?.retryCount ?: 0) >= 2,
                                         )
                                     }
                                 }
@@ -966,43 +1038,54 @@ fun OnboardingPreviewView(
                                         verticalArrangement = Arrangement.spacedBy(18.dp),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        // Acoustic ripple shield emblem
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.size(116.dp),
-                                        ) {
-                                            val accentColor = if (isCallControlReady) extra.statusDotGreen else extra.brandSage
-                                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                                val center = Offset(size.width / 2f, size.height / 2f)
-                                                val maxR = size.minDimension / 2f
-                                                listOf(0.98f to 0.12f, 0.78f to 0.20f, 0.58f to 0.28f).forEach { (ratio, alpha) ->
-                                                    drawCircle(
-                                                        color = accentColor.copy(alpha = alpha),
-                                                        radius = maxR * ratio,
-                                                        center = center,
-                                                        style = Stroke(width = 1.25.dp.toPx()),
-                                                    )
-                                                }
-                                            }
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = accentColor.copy(alpha = 0.18f),
-                                                border = BorderStroke(1.25.dp, accentColor.copy(alpha = 0.45f)),
-                                                modifier = Modifier.size(62.dp),
+                                        // Acoustic ripple shield emblem or verified green celebration
+                                        if (isCallControlReady) {
+                                            PermissionVerifiedCelebration(size = 112.dp, playHaptic = true)
+                                        } else {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.size(116.dp),
                                             ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = if (isCallControlReady) {
-                                                            Icons.Outlined.CheckCircle
-                                                        } else {
-                                                            Icons.Outlined.PhoneInTalk
-                                                        },
-                                                        contentDescription = null,
-                                                        tint = accentColor,
-                                                        modifier = Modifier.size(30.dp),
-                                                    )
+                                                val accentColor = extra.brandSage
+                                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                                    val maxR = size.minDimension / 2f
+                                                    listOf(0.98f to 0.12f, 0.78f to 0.20f, 0.58f to 0.28f).forEach { (ratio, alpha) ->
+                                                        drawCircle(
+                                                            color = accentColor.copy(alpha = alpha),
+                                                            radius = maxR * ratio,
+                                                            center = center,
+                                                            style = Stroke(width = 1.25.dp.toPx()),
+                                                        )
+                                                    }
+                                                }
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = accentColor.copy(alpha = 0.18f),
+                                                    border = BorderStroke(1.25.dp, accentColor.copy(alpha = 0.45f)),
+                                                    modifier = Modifier.size(62.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.PhoneInTalk,
+                                                            contentDescription = null,
+                                                            tint = accentColor,
+                                                            modifier = Modifier.size(30.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
+                                        }
+
+                                        if (callRecord != null &&
+                                            (callRecord.retryCount > 0 || callRecord.failureCategory == FailureCategory.SETTINGS_LAUNCH_FAILED)
+                                        ) {
+                                            ProgressiveFailureRecoveryCard(
+                                                record = callRecord,
+                                                oemFamily = oemFamily,
+                                                onRetry = onRequestCallScreeningRole,
+                                                onOpenDiagnostics = onOpenDiagnostics,
+                                            )
                                         }
 
                                         HorizontalDivider(
@@ -1322,20 +1405,20 @@ fun OnboardingPreviewView(
                 OnboardingStage.ENABLE_CORE_DND -> {
                     when {
                         isDndVerifying -> {
-                            TextButton(
-                                onClick = {
-                                    onCancelDndVerification()
-                                    goTo(OnboardingStage.MY_APPS)
-                                },
+                            Text(
+                                text = tr(
+                                    "Checking real permission status · No action needed",
+                                    "正在核验真实权限状态，请稍候…",
+                                    "正在核驗真實權限狀態，請稍候…",
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("on02_verifying_skip"),
-                            ) {
-                                Text(
-                                    text = tr("Skip for now · Configure rules ›", "暂不开启，先配置规则 ›", "暫不開啟，先設定規則 ›"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                                    .testTag("on02_verifying_status_note"),
+                            )
                         }
 
                         isDndReady -> {
@@ -1349,17 +1432,11 @@ fun OnboardingPreviewView(
 
                         isDndRestricted -> {
                             QuietiePillButton(
-                                text = tr("Review Quietie rule in Settings", "在系统设置中查看规则", "在系統設定中檢視規則"),
+                                text = tr("Review Quietie rule in Settings", "在系统设置中重新开启规则", "在系統設定中重新開啟規則"),
                                 onClick = onOpenQuietieRuleSettings,
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "on02_review_rule",
                             )
-                            TextButton(
-                                onClick = { goTo(OnboardingStage.MY_APPS) },
-                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Text(tr("Continue to My Apps ›", "先去挑选应用 ›", "先去挑選應用 ›"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
                         }
 
                         isDndFunctionalIssue -> {
@@ -1369,12 +1446,6 @@ fun OnboardingPreviewView(
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "on02_run_safe_check",
                             )
-                            TextButton(
-                                onClick = { goTo(OnboardingStage.MY_APPS) },
-                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Text(tr("Continue to My Apps ›", "先去挑选应用 ›", "先去挑選應用 ›"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
                         }
 
                         else -> {
@@ -1388,29 +1459,22 @@ fun OnboardingPreviewView(
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "on02_open_dnd_settings",
                             )
-                            TextButton(
-                                onClick = {
-                                    onCancelDndVerification()
-                                    goTo(OnboardingStage.MY_APPS)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("on02_configure_rules_first"),
-                            ) {
-                                Text(
-                                    text = if (isDndRecovery) {
-                                        tr("Skip for now · Configure rules ›", "暂不开启，先配置规则 ›", "暫不開啟，先設定規則 ›")
-                                    } else {
-                                        tr("Skip for now · Configure rules first ›", "稍后开启，先配置规则 ›", "稍後開啟，先設定規則 ›")
-                                    },
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        }
+                    }
+                    // Mandatory core permission has NO Skip button. Users may exit and resume here later.
+                    if (!isDndReady && onExitSetupKeepProgress != null) {
+                        TextButton(
+                            onClick = onExitSetupKeepProgress,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("on02_exit_keep_progress"),
+                        ) {
+                            Text(
+                                text = tr("Exit setup (progress saved)", "暂退引导（进度已保存）", "暫退引導（進度已儲存）"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -1442,6 +1506,21 @@ fun OnboardingPreviewView(
 
                 OnboardingStage.ENABLE_CALL_CONTROL -> {
                     when {
+                        isCallControlVerifying -> {
+                            Text(
+                                text = tr(
+                                    "Confirming Call Screening status…",
+                                    "正在核验来电筛选授权状态…",
+                                    "正在核驗來電篩選授權狀態…",
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                            )
+                        }
                         isCallControlReady -> {
                             QuietiePillButton(
                                 text = tr("Enabled · Continue", "已开启 · 下一步", "已開啟 · 下一步"),
@@ -1460,7 +1539,7 @@ fun OnboardingPreviewView(
                         }
                         else -> {
                             QuietiePillButton(
-                                text = if (callControlAttempted) {
+                                text = if (callControlAttempted || (callRecord?.retryCount ?: 0) > 0) {
                                     tr("Open system popup again", "重新唤起授权弹窗", "重新喚起授權彈窗")
                                 } else {
                                     tr("Enable call control", "一键开启来电控制", "一鍵開啟來電控制")
@@ -1484,6 +1563,21 @@ fun OnboardingPreviewView(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 6.dp),
+                            )
+                        }
+                    }
+                    if (!isCallControlReady && !isCallControlUnavailable && onExitSetupKeepProgress != null) {
+                        TextButton(
+                            onClick = onExitSetupKeepProgress,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("on04b_exit_keep_progress"),
+                        ) {
+                            Text(
+                                text = tr("Exit setup (progress saved)", "暂退引导（进度已保存）", "暫退引導（進度已儲存）"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

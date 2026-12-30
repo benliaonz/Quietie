@@ -99,17 +99,17 @@ object QuietieLocalization {
         QuietieThemeMode.ZEN -> lang.tr("Zen", "禅意浅色", "禪意淺色")
         QuietieThemeMode.ZEN_DARK -> lang.tr("Zen Dark", "禅意深色", "禪意深色")
         QuietieThemeMode.SOFT_UI -> lang.tr("Soft UI", "柔光浮雕", "柔光浮雕")
-        QuietieThemeMode.MIDNIGHT -> lang.tr("Midnight", "午夜石墨", "午夜石墨")
+        QuietieThemeMode.MIDNIGHT -> lang.tr("Moonstone", "月光石", "月光石")
         QuietieThemeMode.SAKURA_MILK -> lang.tr("Sakura Milk", "樱花初雪", "櫻花初雪")
         QuietieThemeMode.LAVENDER_CLOUD -> lang.tr("Lavender Cloud", "微风薰衣草", "微風薰衣草")
         QuietieThemeMode.MINT_CREAM -> lang.tr("Mint Cream", "海盐薄荷", "海鹽薄荷")
-        QuietieThemeMode.PEACH_LATTE -> lang.tr("Peach Latte", "蜜桃奶杏", "蜜桃奶杏")
+        QuietieThemeMode.PEACH_LATTE -> lang.tr("Honey Linen", "蜂蜜亚麻", "蜂蜜亞麻")
         QuietieThemeMode.VELVET_ROSE -> lang.tr("Velvet Rose", "丝绒玫瑰", "絲絨玫瑰")
         QuietieThemeMode.STARRY_LILAC -> lang.tr("Starry Lilac", "星空香芋", "星空香芋")
         QuietieThemeMode.CYBER_NEON -> lang.tr("Cyber Neon", "赛博霓虹", "賽博霓虹")
         QuietieThemeMode.TITANIUM_STEALTH -> lang.tr("Titanium Stealth", "钛金暗影", "鈦金暗影")
         QuietieThemeMode.MATRIX_TERMINAL -> lang.tr("Matrix Terminal", "矩阵绿光", "矩陣綠光")
-        QuietieThemeMode.COBALT_MECHA -> lang.tr("Cobalt Mecha", "钴蓝机甲", "鈷藍機甲")
+        QuietieThemeMode.COBALT_MECHA -> lang.tr("Alpine Circuit", "雪山蓝", "雪山藍")
         QuietieThemeMode.CRIMSON_OVERDRIVE -> lang.tr("Crimson Overdrive", "赤焰超频", "赤焰超頻")
     }
 
@@ -291,7 +291,11 @@ object QuietieLocalization {
         return when (record.permission) {
             ManagedPermission.DND_CORE -> when (record.state) {
                 PermissionState.VERIFYING -> LocalizedPermissionCopy(
-                    summary = lang.tr(record.summary, "正在核验勿扰权限与 Quietie 专属规则…", "正在核驗勿擾權限與 Quietie 專屬規則…"),
+                    summary = if (record.failureCategory == com.example.poc.permission.FailureCategory.SYNC_DELAYED) {
+                        lang.tr(record.summary, "系统正在同步勿扰权限状态，即将自动复检…", "系統正在同步勿擾權限狀態，即將自動複檢…")
+                    } else {
+                        lang.tr(record.summary, "正在核验勿扰权限与 Quietie 专属规则…", "正在核驗勿擾權限與 Quietie 專屬規則…")
+                    },
                     levelADetail = lang.tr(record.layers.levelADetail, "正在检查 Android 勿扰权限…", "正在檢查 Android 勿擾權限…"),
                     levelBDetail = lang.tr(record.layers.levelBDetail, "正在检查 Quietie 专属勿扰规则…", "正在檢查 Quietie 專屬勿擾規則…"),
                     levelCDetail = lang.tr(record.layers.levelCDetail, "正在确认规则安全状态…", "正在確認規則安全狀態…"),
@@ -315,7 +319,11 @@ object QuietieLocalization {
                     levelCDetail = lang.tr(record.layers.levelCDetail, "授予权限后方可核验", "授予權限後方可核驗"),
                 )
                 PermissionState.UNAVAILABLE -> LocalizedPermissionCopy(
-                    summary = lang.tr(record.summary, "无法自动打开系统勿扰设置，请参考下方手动路径开启。", "無法自動開啟系統勿擾設定，請參考下方手動路徑開啟。"),
+                    summary = if (record.failureCategory == com.example.poc.permission.FailureCategory.SETTINGS_LAUNCH_FAILED) {
+                        lang.tr(record.summary, "系统拦截了自动跳转设置页，请按下方手动步骤开启。", "系統攔截了自動跳轉設定頁，請按下方手動步驟開啟。")
+                    } else {
+                        lang.tr(record.summary, "无法自动打开系统勿扰设置，请参考下方手动路径开启。", "無法自動開啟系統勿擾設定，請參考下方手動路徑開啟。")
+                    },
                     levelADetail = lang.tr(record.layers.levelADetail, "未授予勿扰权限", "未授予勿擾權限"),
                     levelBDetail = lang.tr(record.layers.levelBDetail, "需先开启勿扰权限", "需先開啟勿擾權限"),
                     levelCDetail = lang.tr(record.layers.levelCDetail, "授予权限后方可核验", "授予權限後方可核驗"),

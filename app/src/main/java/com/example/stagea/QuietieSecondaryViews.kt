@@ -63,10 +63,10 @@ import com.example.poc.platform.PlaybackPreviewResult
 import com.example.poc.platform.QuietieWidgetThemeRenderer
 import com.example.poc.platform.WidgetThemeSpec
 import com.example.ui.theme.LocalQuietieColors
-import com.example.ui.theme.MidnightBackground
-import com.example.ui.theme.MidnightContainer
-import com.example.ui.theme.MidnightPrimaryButton
-import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MoonstoneBackground
+import com.example.ui.theme.MoonstoneContainer
+import com.example.ui.theme.MoonstonePrimaryButton
+import com.example.ui.theme.MoonstoneSurface
 import com.example.ui.theme.QuietieThemeMode
 import com.example.ui.theme.SoftUiBackground
 import com.example.ui.theme.SoftUiContainer
@@ -76,6 +76,9 @@ import com.example.ui.theme.ZenBackground
 import com.example.ui.theme.ZenPrimary
 import com.example.ui.theme.ZenPrimaryDeep
 import com.example.ui.theme.ZenSageContainer
+import com.example.ui.theme.quietieColorSchemeFor
+import com.example.ui.theme.quietieExtraColorsFor
+import androidx.compose.material.icons.rounded.Lock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -166,7 +169,7 @@ fun BrandLogoReviewView(
                     SwatchRow(tr("Soft UI (Pro · Tactile Relief)", "柔光浮雕（Pro · 微立体）", "柔光浮雕（Pro · 微立體）"), listOf(SoftUiBackground, SoftUiSurface, SoftUiContainer, SoftUiPrimary)) {
                         onSelectTheme(QuietieThemeMode.SOFT_UI)
                     }
-                    SwatchRow(tr("Midnight (Pro · Zero Neon)", "午夜石墨（Pro · 护眼深色）", "午夜石墨（Pro · 護眼深色）"), listOf(MidnightBackground, MidnightSurface, MidnightContainer, MidnightPrimaryButton)) {
+                    SwatchRow(tr("Moonstone (Pro · Silver Slate)", "月光石（Pro · 深海蓝灰）", "月光石（Pro · 深海藍灰）"), listOf(MoonstoneBackground, MoonstoneSurface, MoonstoneContainer, MoonstonePrimaryButton)) {
                         onSelectTheme(QuietieThemeMode.MIDNIGHT)
                     }
                 }
@@ -205,6 +208,8 @@ fun AppearanceView(
     onRequirePro: () -> Unit = {},
     followSystemDark: Boolean = false,
     onToggleFollowSystemDark: (Boolean) -> Unit = {},
+    previewThemeMode: QuietieThemeMode? = null,
+    onPreviewTheme: (QuietieThemeMode?) -> Unit = {},
 ) {
     val isZhCn = language == QuietieLanguage.ZH_CN
     val isZhTw = language == QuietieLanguage.ZH_TW
@@ -214,200 +219,410 @@ fun AppearanceView(
         else -> en
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item { SubViewHeader(title = tr("Appearance", "外观主题", "外觀主題"), onBack = onBack) }
+    val activePreview = previewThemeMode ?: themeMode
+    val hasPendingChange = previewThemeMode != null && previewThemeMode != themeMode
 
-        item {
-            Text(
-                text = tr("Tech & Neon", "硬核科技 · 赛博霓虹", "硬核科技 · 賽博霓虹"),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = tr(
-                    "Home screen widgets automatically match your selected theme.",
-                    "桌面小组件配色会随你选择的主题自动同步变化。",
-                    "桌面小工具配色會隨你選擇的主題自動同步變化。",
+    val handleCardTap: (QuietieThemeMode, Boolean) -> Unit = { mode, isLocked ->
+        if (isLocked) {
+            onRequirePro()
+        } else if (mode == themeMode) {
+            onPreviewTheme(null)
+        } else {
+            onPreviewTheme(mode)
+        }
+    }
+
+    val classicThemes = remember(language) {
+        listOf(
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.ZEN,
+                name = QuietieLocalization.themeName(QuietieThemeMode.ZEN, language),
+                subtitle = tr(
+                    "Free · Warm ivory porcelain & sage",
+                    "免费 · 温润瓷白与鼠尾草绿",
+                    "免費 · 溫潤瓷白與鼠尾草綠",
                 ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val techThemes = listOf(
-                    Triple(
-                        QuietieThemeMode.CYBER_NEON,
-                        tr("Cyber Neon", "赛博霓虹", "賽博霓虹"),
-                        tr("Carbon void, electric cyan & cyber magenta", "深黑碳纤 · 电光青蓝与赛博品红双色光环", "深黑碳纖 · 電光青藍與賽博品紅雙色光環"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.TITANIUM_STEALTH,
-                        tr("Titanium Stealth", "钛金暗影", "鈦金暗影"),
-                        tr("Brushed gunmetal & tactical action orange", "拉丝枪灰钛金 · 战术橙机械表冠", "拉絲槍灰鈦金 · 戰術橙機械錶冠"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.MATRIX_TERMINAL,
-                        tr("Matrix Terminal", "矩阵绿光", "矩陣綠光"),
-                        tr("Pitch-black OLED & phosphor emerald glow", "极夜纯黑 OLED · 荧光矩阵翡翠绿", "極夜純黑 OLED · 螢光矩陣翡翠綠"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.COBALT_MECHA,
-                        tr("Cobalt Mecha", "钴蓝机甲", "鈷藍機甲"),
-                        tr("Abyssal sapphire & arc-reactor cobalt", "深海钴蓝装甲 · 方舟反应堆冰蓝光束", "深海鈷藍裝甲 · 方舟反應堆冰藍光束"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.CRIMSON_OVERDRIVE,
-                        tr("Crimson Overdrive", "赤焰超频", "赤焰超頻"),
-                        tr("Forged carbon & laser redline crimson", "锻造碳黑 · 超跑红线激光赤焰", "鍛造碳黑 · 超跑紅線雷射赤焰"),
-                    ),
-                )
-                techThemes.forEach { (mode, name, sub) ->
-                    ThemeOptionCard(
-                        mode = mode,
-                        name = name,
-                        subtitle = sub,
-                        selected = mode == themeMode,
-                        isLocked = false,
-                        onClick = { onSelectTheme(mode) },
-                    )
-                }
-            }
-        }
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.ZEN_DARK,
+                name = QuietieLocalization.themeName(QuietieThemeMode.ZEN_DARK, language),
+                subtitle = tr(
+                    "Free · Matte moss-charcoal dark",
+                    "免费 · 沉静苔墨深色，低眩光护眼",
+                    "免費 · 沉靜苔墨深色，低眩光護眼",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.SOFT_UI,
+                name = "${QuietieLocalization.themeName(QuietieThemeMode.SOFT_UI, language)} · Pro",
+                subtitle = tr(
+                    "Pearl-fog embossed ceramic relief",
+                    "雾蓝珍珠微立体陶瓷浮雕",
+                    "霧藍珍珠微立體陶瓷浮雕",
+                ),
+                isPro = true,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.MIDNIGHT,
+                name = "${QuietieLocalization.themeName(QuietieThemeMode.MIDNIGHT, language)} · Pro",
+                subtitle = tr(
+                    "Deep blue-slate & moonlit silver",
+                    "深海蓝灰陶瓷 · 银白冷调月光",
+                    "深海藍灰陶瓷 · 銀白冷調月光",
+                ),
+                isPro = true,
+            ),
+        )
+    }
 
-        item {
-            Text(
-                text = tr("Youthful & Pastel", "粉彩少女主题", "粉彩少女主題"),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val youthfulThemes = listOf(
-                    Triple(
-                        QuietieThemeMode.SAKURA_MILK,
-                        tr("Sakura Milk", "樱花初雪", "櫻花初雪"),
-                        tr("Porcelain blush & berry-rose moon", "奶油樱花粉 · 莓果玫瑰月牙", "奶油櫻花粉 · 莓果玫瑰月牙"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.LAVENDER_CLOUD,
-                        tr("Lavender Cloud", "微风薰衣草", "微風薰衣草"),
-                        tr("Pastel lilac mist & iris-violet", "梦幻香芋紫 · 鸢尾紫罗兰", "夢幻香芋紫 · 鳶尾紫羅蘭"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.MINT_CREAM,
-                        tr("Mint Cream", "海盐薄荷", "海鹽薄荷"),
-                        tr("Ice-mint ceramic & eucalyptus teal", "清爽薄荷冰 · 尤加利青绿", "清爽薄荷冰 · 尤加利青綠"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.PEACH_LATTE,
-                        tr("Peach Latte", "蜜桃奶杏", "蜜桃奶杏"),
-                        tr("Apricot cream & warm terracotta", "暖调蜜桃杏 · 烤奶橘棕", "暖調蜜桃杏 · 烤奶橘棕"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.VELVET_ROSE,
-                        tr("Velvet Rose · Dark", "丝绒玫瑰 · 深色", "絲絨玫瑰 · 深色"),
-                        tr("Plum-obsidian & soft sakura glow", "黑莓酒红暗夜 · 柔粉玫瑰光晕", "黑莓酒紅暗夜 · 柔粉玫瑰光暈"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.STARRY_LILAC,
-                        tr("Starry Lilac · Dark", "星空香芋 · 深色", "星空香芋 · 深色"),
-                        tr("Midnight indigo & luminous lilac", "午夜星空蓝紫 · 柔光淡紫月牙", "午夜星空藍紫 · 柔光淡紫月牙"),
-                    ),
-                )
-                youthfulThemes.forEach { (mode, name, sub) ->
-                    ThemeOptionCard(
-                        mode = mode,
-                        name = name,
-                        subtitle = sub,
-                        selected = mode == themeMode,
-                        isLocked = false,
-                        onClick = { onSelectTheme(mode) },
-                    )
-                }
-            }
-        }
+    val lifestyleThemes = remember(language) {
+        listOf(
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.SAKURA_MILK,
+                name = QuietieLocalization.themeName(QuietieThemeMode.SAKURA_MILK, language),
+                subtitle = tr(
+                    "Blush cherry milk & berry rose",
+                    "柔粉樱花奶霜 · 莓果玫瑰月牙",
+                    "柔粉櫻花奶霜 · 莓果玫瑰月牙",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.LAVENDER_CLOUD,
+                name = QuietieLocalization.themeName(QuietieThemeMode.LAVENDER_CLOUD, language),
+                subtitle = tr(
+                    "Misty lilac cloud & iris violet",
+                    "雾紫香芋云朵 · 鸢尾紫罗兰",
+                    "霧紫香芋雲朵 · 鳶尾紫羅蘭",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.MINT_CREAM,
+                name = QuietieLocalization.themeName(QuietieThemeMode.MINT_CREAM, language),
+                subtitle = tr(
+                    "Sea-salt aqua & eucalyptus teal",
+                    "清透海盐薄荷 · 尤加利青绿",
+                    "清透海鹽薄荷 · 尤加利青綠",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.PEACH_LATTE,
+                name = QuietieLocalization.themeName(QuietieThemeMode.PEACH_LATTE, language),
+                subtitle = tr(
+                    "Warm honey gold & natural linen",
+                    "温暖蜂蜜奶油金 · 亚麻日光质感",
+                    "溫暖蜂蜜奶油金 · 亞麻日光質感",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.VELVET_ROSE,
+                name = "${QuietieLocalization.themeName(QuietieThemeMode.VELVET_ROSE, language)} · ${tr("Dark", "深色", "深色")}",
+                subtitle = tr(
+                    "Burgundy-plum night & soft rose",
+                    "丝绒酒红暗夜 · 柔粉玫瑰微光",
+                    "絲絨酒紅暗夜 · 柔粉玫瑰微光",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.STARRY_LILAC,
+                name = "${QuietieLocalization.themeName(QuietieThemeMode.STARRY_LILAC, language)} · ${tr("Dark", "深色", "深色")}",
+                subtitle = tr(
+                    "Twilight indigo & luminous lilac",
+                    "星空靛紫暗夜 · 柔光淡紫月牙",
+                    "星空靛紫暗夜 · 柔光淡紫月牙",
+                ),
+                isPro = false,
+            ),
+        )
+    }
 
-        item {
-            Text(
-                text = tr("Classic Themes", "经典静谧主题", "經典靜謐主題"),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val classicThemes = listOf(
-                    Triple(
-                        QuietieThemeMode.ZEN,
-                        tr("Zen", "禅意浅色", "禪意淺色"),
-                        tr("Free · Warm ivory & sage", "免费 · 温润瓷白与鼠尾草绿", "免費 · 溫潤瓷白與鼠尾草綠"),
+    val techThemes = remember(language) {
+        listOf(
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.COBALT_MECHA,
+                name = "${QuietieLocalization.themeName(QuietieThemeMode.COBALT_MECHA, language)} · ${tr("Light", "浅色", "淺色")}",
+                subtitle = tr(
+                    "Glacier white & precision cobalt",
+                    "冰川雪白 · 钴蓝精密工业拨盘",
+                    "冰川雪白 · 鈷藍精密工業撥盤",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.CYBER_NEON,
+                name = QuietieLocalization.themeName(QuietieThemeMode.CYBER_NEON, language),
+                subtitle = tr(
+                    "Blue-violet void, cyan & magenta",
+                    "深邃蓝紫暗夜 · 电光青与品红双环",
+                    "深邃藍紫暗夜 · 電光青與品紅雙環",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.TITANIUM_STEALTH,
+                name = QuietieLocalization.themeName(QuietieThemeMode.TITANIUM_STEALTH, language),
+                subtitle = tr(
+                    "Brushed gunmetal & tactical orange",
+                    "拉丝枪灰钛金 · 战术橙精密表冠",
+                    "拉絲槍灰鈦金 · 戰術橙精密錶冠",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.MATRIX_TERMINAL,
+                name = QuietieLocalization.themeName(QuietieThemeMode.MATRIX_TERMINAL, language),
+                subtitle = tr(
+                    "Pitch-black OLED & emerald phosphor",
+                    "极夜纯黑 OLED · 矩阵翡翠绿光",
+                    "極夜純黑 OLED · 矩陣翡翠綠光",
+                ),
+                isPro = false,
+            ),
+            ThemeCatalogEntry(
+                mode = QuietieThemeMode.CRIMSON_OVERDRIVE,
+                name = QuietieLocalization.themeName(QuietieThemeMode.CRIMSON_OVERDRIVE, language),
+                subtitle = tr(
+                    "Forged obsidian-wine & crimson",
+                    "锻造黑曜暗红 · 激光红线表盘",
+                    "鍛造黑曜暗紅 · 雷射紅線錶盤",
+                ),
+                isPro = false,
+            ),
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = if (hasPendingChange) 116.dp else 28.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item {
+                SubViewHeader(
+                    title = tr("Appearance", "外观主题", "外觀主題"),
+                    onBack = {
+                        onPreviewTheme(null)
+                        onBack()
+                    },
+                )
+            }
+
+            item {
+                Text(
+                    text = tr(
+                        "Tap any theme to preview live, then confirm Apply. Home widgets sync automatically once saved.",
+                        "点击任意主题可实时预览效果，确认「应用」后保存并自动同步桌面小组件。",
+                        "點擊任意主題可即時預覽效果，確認「套用」後儲存並自動同步桌面小工具。",
                     ),
-                    Triple(
-                        QuietieThemeMode.ZEN_DARK,
-                        tr("Zen Dark", "禅意深色", "禪意深色"),
-                        tr("Free · Calm dark mode", "免费 · 护眼柔和深色", "免費 · 護眼柔和深色"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.SOFT_UI,
-                        tr("Soft UI · Pro", "柔光浮雕 · Pro", "柔光浮雕 · Pro"),
-                        tr("Pale blue-gray soft relief", "浅雾蓝灰微立体质感", "淺霧藍灰微立體質感"),
-                    ),
-                    Triple(
-                        QuietieThemeMode.MIDNIGHT,
-                        tr("Midnight · Pro", "午夜石墨 · Pro", "午夜石墨 · Pro"),
-                        tr("Calm graphite, zero neon", "沉静石墨深色，无刺眼亮色", "沉靜石墨深色，無刺眼亮色"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            item {
+                AppearanceSectionHeader(
+                    title = tr("Classic & Minimal", "经典静谧", "經典靜謐"),
+                    subtitle = tr(
+                        "Zen ↔ Zen Dark and Soft UI ↔ Moonstone pair automatically in system dark mode.",
+                        "开启跟随系统时，禅意浅色↔深色、柔光浮雕↔月光石自动配对切换。",
+                        "開啟跟隨系統時，禪意淺色↔深色、柔光浮雕↔月光石自動配對切換。",
                     ),
                 )
-                classicThemes.forEach { (mode, name, sub) ->
-                    val isProTheme = mode == QuietieThemeMode.SOFT_UI || mode == QuietieThemeMode.MIDNIGHT
-                    val isLocked = isProTheme && !hasProAccess
-                    ThemeOptionCard(
-                        mode = mode,
-                        name = name,
-                        subtitle = sub,
-                        selected = !followSystemDark && mode == themeMode,
-                        isLocked = isLocked,
-                        onClick = { if (isLocked) onRequirePro() else onSelectTheme(mode) },
-                    )
-                }
-                QuietieCard(
-                    cornerRadius = 15.dp,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    onClick = { onToggleFollowSystemDark(!followSystemDark) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    classicThemes.forEach { entry ->
+                        val isLocked = entry.isPro && !hasProAccess
+                        ThemeOptionCard(
+                            mode = entry.mode,
+                            name = entry.name,
+                            subtitle = entry.subtitle,
+                            isApplied = entry.mode == themeMode && (!followSystemDark || previewThemeMode != null),
+                            isPreviewing = previewThemeMode == entry.mode && entry.mode != themeMode,
+                            isLocked = isLocked,
+                            language = language,
+                            onClick = { handleCardTap(entry.mode, isLocked) },
+                        )
+                    }
+                    QuietieCard(
+                        cornerRadius = 15.dp,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        onClick = {
+                            onPreviewTheme(null)
+                            onToggleFollowSystemDark(!followSystemDark)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("follow_system_dark_card"),
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(
-                                text = tr("Follow system light / dark", "跟随系统浅色 / 深色", "跟隨系統淺色 / 深色"),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                text = tr(
-                                    "Applies to Classic themes only",
-                                    "仅对经典静谧主题生效，科技与粉彩主题保持固定配色",
-                                    "僅對經典靜謐主題生效，科技與粉彩主題保持固定配色",
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = tr("Follow system light / dark", "跟随系统浅色 / 深色", "跟隨系統淺色 / 深色"),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = tr(
+                                        "Applies to Zen & Soft UI pairs only",
+                                        "仅对禅意（Zen）与柔光/月光石配对生效",
+                                        "僅對禪意（Zen）與柔光/月光石配對生效",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = followSystemDark,
+                                onCheckedChange = {
+                                    onPreviewTheme(null)
+                                    onToggleFollowSystemDark(it)
+                                },
+                                modifier = Modifier.testTag("follow_system_dark_switch"),
                             )
                         }
-                        Switch(
-                            checked = followSystemDark,
-                            onCheckedChange = onToggleFollowSystemDark,
+                    }
+                }
+            }
+
+            item {
+                AppearanceSectionHeader(
+                    title = tr("Pastel & Lifestyle", "柔和生活", "柔和生活"),
+                    subtitle = tr(
+                        "Soft tinted surfaces, warm honey linen, and gentle evening tones.",
+                        "独立浅色阶层、蜂蜜亚麻奶油金与沉静夜色玫瑰紫。",
+                        "獨立淺色階層、蜂蜜亞麻奶油金與沉靜夜色玫瑰紫。",
+                    ),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    lifestyleThemes.forEach { entry ->
+                        ThemeOptionCard(
+                            mode = entry.mode,
+                            name = entry.name,
+                            subtitle = entry.subtitle,
+                            isApplied = entry.mode == themeMode,
+                            isPreviewing = previewThemeMode == entry.mode && entry.mode != themeMode,
+                            isLocked = false,
+                            language = language,
+                            onClick = { handleCardTap(entry.mode, false) },
+                        )
+                    }
+                }
+            }
+
+            item {
+                AppearanceSectionHeader(
+                    title = tr("Tech & Industrial", "科技与工业", "科技與工業"),
+                    subtitle = tr(
+                        "Alpine Circuit light industrial blue alongside four distinct dark consoles.",
+                        "雪山蓝清爽浅色科技与四套独立深色工业仪表盘。",
+                        "雪山藍清爽淺色科技與四套獨立深色工業儀表板。",
+                    ),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    techThemes.forEach { entry ->
+                        ThemeOptionCard(
+                            mode = entry.mode,
+                            name = entry.name,
+                            subtitle = entry.subtitle,
+                            isApplied = entry.mode == themeMode,
+                            isPreviewing = previewThemeMode == entry.mode && entry.mode != themeMode,
+                            isLocked = false,
+                            language = language,
+                            onClick = { handleCardTap(entry.mode, false) },
                         )
                     }
                 }
             }
         }
+
+        if (hasPendingChange) {
+            val previewName = QuietieLocalization.themeName(activePreview, language)
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+                    .testTag("appearance_preview_bar"),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = tr(
+                            "Previewing: $previewName",
+                            "正在实时预览：$previewName",
+                            "正在即時預覽：$previewName",
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        QuietiePillButton(
+                            text = tr("Restore", "取消还原", "取消還原"),
+                            style = QuietieButtonStyle.OUTLINED,
+                            onClick = { onPreviewTheme(null) },
+                            modifier = Modifier.weight(1f),
+                            testTag = "appearance_cancel_preview",
+                        )
+                        QuietiePillButton(
+                            text = tr("Apply Theme", "应用主题", "套用主題"),
+                            style = QuietieButtonStyle.PRIMARY,
+                            onClick = {
+                                val target = activePreview
+                                onSelectTheme(target)
+                                onPreviewTheme(null)
+                            },
+                            modifier = Modifier.weight(1f),
+                            testTag = "appearance_apply_preview",
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class ThemeCatalogEntry(
+    val mode: QuietieThemeMode,
+    val name: String,
+    val subtitle: String,
+    val isPro: Boolean,
+)
+
+@Composable
+private fun AppearanceSectionHeader(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -481,18 +696,44 @@ private fun ThemeOptionCard(
     mode: QuietieThemeMode,
     name: String,
     subtitle: String,
-    selected: Boolean,
+    isApplied: Boolean,
+    isPreviewing: Boolean,
     isLocked: Boolean,
+    language: QuietieLanguage,
     onClick: () -> Unit,
 ) {
-    val extra = LocalQuietieColors.current
-    val spec = remember(mode) { QuietieWidgetThemeRenderer.specFor(mode) }
+    val activeScheme = MaterialTheme.colorScheme
+    val activeExtra = LocalQuietieColors.current
+    val previewScheme = remember(mode) { quietieColorSchemeFor(mode) }
+    val previewExtra = remember(mode) { quietieExtraColorsFor(mode) }
+
+    val borderStroke = when {
+        isPreviewing -> BorderStroke(1.5.dp, activeScheme.primary)
+        isApplied -> BorderStroke(1.25.dp, activeExtra.dockActiveDot.copy(alpha = 0.65f))
+        else -> null
+    }
+
+    val isZhCn = language == QuietieLanguage.ZH_CN
+    val isZhTw = language == QuietieLanguage.ZH_TW
+    fun tr(en: String, zhCn: String, zhTw: String): String = when {
+        isZhCn -> zhCn
+        isZhTw -> zhTw
+        else -> en
+    }
+
     QuietieCard(
-        cornerRadius = 15.dp,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (borderStroke != null) {
+                    Modifier.border(borderStroke, RoundedCornerShape(18.dp))
+                } else {
+                    Modifier
+                },
+            )
             .testTag("theme_option_${mode.name.lowercase()}"),
     ) {
         Row(
@@ -500,62 +741,211 @@ private fun ThemeOptionCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            // Circular 3-tone palette swatch preview (shell + dial well + crescent accent)
+            // Miniature UI Preview strictly wired to real theme tokens
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(spec.shellQuietStart), Color(spec.shellQuietEnd)),
-                        ),
+                    .width(92.dp)
+                    .height(66.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(previewScheme.background)
+                    .border(
+                        width = 1.dp,
+                        color = previewScheme.outline,
+                        shape = RoundedCornerShape(14.dp),
                     )
-                    .border(1.25.dp, Color(spec.quietRim), CircleShape)
-                    .padding(4.dp),
+                    .padding(6.dp),
             ) {
+                // Subtle ambient glow halo matching real Home dial aesthetic
                 Box(
-                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .size(44.dp)
+                        .align(Alignment.CenterStart)
                         .clip(CircleShape)
-                        .background(Color(spec.dialWellFill))
-                        .border(0.75.dp, Color(spec.quietRimBright).copy(alpha = 0.65f), CircleShape),
+                        .background(
+                            Brush.radialGradient(
+                                listOf(
+                                    previewExtra.ambientSageGlow.copy(alpha = 0.28f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DarkMode,
-                        contentDescription = null,
-                        tint = Color(spec.moonIcon),
-                        modifier = Modifier.size(14.dp),
-                    )
+                    // Miniature dial puck with moon/sun icon from actual theme tokens
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .shadow(
+                                elevation = if (mode.isDark) 2.dp else 3.dp,
+                                shape = CircleShape,
+                                ambientColor = previewExtra.ambientShadow,
+                                spotColor = previewExtra.ambientShadow,
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(previewExtra.puckLight, previewExtra.puckMid),
+                                ),
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = previewExtra.dialSecondaryGlow?.copy(alpha = 0.55f)
+                                    ?: previewExtra.specularRim,
+                                shape = CircleShape,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DarkMode,
+                            contentDescription = null,
+                            tint = previewExtra.switchMoonTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    // Miniature elevated surface card + headline bar + primary CTA pill
+                    Column(
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(previewScheme.surface)
+                            .border(0.75.dp, previewExtra.specularRim, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 5.dp, vertical = 5.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(previewScheme.onSurface.copy(alpha = 0.85f)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.65f)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(previewScheme.onSurfaceVariant.copy(alpha = 0.7f)),
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(13.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(previewExtra.primaryButtonBg),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.55f)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(previewExtra.primaryButtonText.copy(alpha = 0.92f)),
+                            )
+                        }
+                    }
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.bodyLarge)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f),
+            ) {
                 Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = name,
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    val toneLabel = if (mode.isDark) {
+                        tr("Dark", "深色", "深色")
+                    } else {
+                        tr("Light", "浅色", "淺色")
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = activeExtra.pillTrackBg,
+                    ) {
+                        Text(
+                            text = toneLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = activeScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (isPreviewing) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = activeExtra.primaryButtonBg,
+                        ) {
+                            Text(
+                                text = tr("Preview", "预览中", "預覽中"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = activeExtra.primaryButtonText,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else if (isApplied) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = activeExtra.pebbleRingBg,
+                        ) {
+                            Text(
+                                text = tr("Active", "当前使用", "目前使用"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = activeExtra.pebbleRingText,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             if (isLocked) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = extra.pebbleRingBg,
+                    color = activeExtra.pebbleRingBg,
                 ) {
-                    Text(
-                        text = "Pro",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extra.pebbleRingText,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = tr("Pro locked", "Pro 专享", "Pro 專享"),
+                            tint = activeExtra.pebbleRingText,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Text(
+                            text = "Pro",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = activeExtra.pebbleRingText,
+                        )
+                    }
                 }
             } else {
-                QuietieCheckbox(checked = selected)
+                QuietieCheckbox(checked = isApplied || isPreviewing)
             }
         }
     }

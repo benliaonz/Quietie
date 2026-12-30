@@ -34,8 +34,10 @@ import com.example.poc.permission.DeviceOemFamily
 import com.example.poc.permission.FunctionalCheckResult
 import com.example.poc.permission.ManagedPermission
 import com.example.poc.permission.OnboardingStage
+import com.example.poc.permission.PermissionFlowSimulation
 import com.example.poc.permission.PermissionGateReport
 import com.example.poc.permission.PermissionIntentRoute
+import com.example.poc.permission.PermissionRouteKind
 import com.example.poc.permission.PermissionState
 import com.example.poc.permission.PermissionVerificationGate
 import com.example.poc.permission.PermissionVerificationInputs
@@ -210,6 +212,17 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
 
     private val _revokedAlertPending = MutableStateFlow(false)
     val revokedAlertPending: StateFlow<Boolean> = _revokedAlertPending.asStateFlow()
+
+    private val _permissionSimulation = MutableStateFlow(PermissionFlowSimulation.Inactive)
+    val permissionSimulation: StateFlow<PermissionFlowSimulation> = _permissionSimulation.asStateFlow()
+
+    private val _resolvedRoutes = MutableStateFlow<Map<ManagedPermission, PermissionIntentRoute>>(emptyMap())
+    val resolvedRoutes: StateFlow<Map<ManagedPermission, PermissionIntentRoute>> = _resolvedRoutes.asStateFlow()
+
+    private val _dndSettingsLaunchFailed = MutableStateFlow(false)
+    private val _dndSyncDelayed = MutableStateFlow(false)
+    private val _callScreeningRetryCount = MutableStateFlow(0)
+    private val _callScreeningLaunchFailed = MutableStateFlow(false)
 
     private var revokedNoticeAlreadyShown = false
     private var resumeVerificationJob: Job? = null
@@ -457,14 +470,32 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
     fun preparePermissionRoute(permission: ManagedPermission): PermissionIntentRoute {
         _requestingPermission.value = permission
         _dndRecoveryNeeded.value = false
+        if (permission == ManagedPermission.DND_CORE) {
+            _dndSettingsLaunchFailed.value = false
+            _dndSyncDelayed.value = false
+        } else if (permission == ManagedPermission.CALL_SCREENING) {
+            _callScreeningLaunchFailed.value = false
+        }
         val now = System.currentTimeMillis()
-        val route = when (permission) {
+        val realRoute = when (permission) {
             ManagedPermission.DND_CORE -> coordinator.intentRouter.resolveDndAccessRoute()
             ManagedPermission.NOTIFICATION_LISTENER -> coordinator.intentRouter.resolveNotificationListenerRoute()
             ManagedPermission.CALL_SCREENING -> coordinator.intentRouter.resolveCallScreeningRoleRoute()
             ManagedPermission.USAGE_ACCESS -> coordinator.intentRouter.resolveUsageAccessRoute()
-            ManagedPermission.POST_NOTIFICATIONS -> PermissionIntentRoute(null, "Runtime prompt", true, true, false)
+            ManagedPermission.POST_NOTIFICATIONS -> PermissionIntentRoute(
+                intent = null,
+                destinationLabel = "Runtime prompt",
+                isDirectAppDestination = true,
+                isAvailable = true,
+                fallbackUsed = false,
+                routeKind = PermissionRouteKind.NATIVE_DIALOG,
+            )
         }
+        val route = _permissionSimulation.value.overrideRoute(
+            permission = permission,
+            realRoute = realRoute,
+            debugTestingEnabled = isAuthorTestingAvailable(),
+        )
         viewModelScope.launch(Dispatchers.IO) {
             coordinator.stateStore.updatePreferences {
                 it.copy(
@@ -475,6 +506,110 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             refreshProbesInternal()
         }
         return route
+    }
+
+    /**
+     * Records a Settings/Role intent launch failure so the UI transitions cleanly into manual recovery
+     * instead of staying stuck in REQUESTING.
+     */
+    fun markPermissionLaunchFailed(permission: ManagedPermission) {
+        resumeVerificationJob?.cancel()
+        _requestingPermission.value = null
+        _verifyingPermission.value = null
+        if (permission == ManagedPermission.DND_CORE) {
+            _dndSettingsLaunchFailed.value = true
+            _dndRecoveryNeeded.value = true
+        } else if (permission == ManagedPermission.CALL_SCREENING) {
+            _callScreeningLaunchFailed.value = true
+            _callScreeningRetryCount.value += 1
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences { prefs ->
+                prefs.copy(
+                    awaitingPermissionName = null,
+                    awaitingPermissionSinceMillis = 0L,
+                    dndRetryCount = if (permission == ManagedPermission.DND_CORE) prefs.dndRetryCount + 1 else prefs.dndRetryCount,
+                )
+            }
+            refreshProbesInternal()
+        }
+    }
+
+    /**
+     * Handles return from the native Android ROLE_CALL_SCREENING dialog with bounded propagation polling.
+     */
+    fun onCallScreeningActivityResult() {
+        resumeVerificationJob?.cancel()
+        resumeVerificationJob = viewModelScope.launch {
+            _requestingPermission.value = null
+            _verifyingPermission.value = ManagedPermission.CALL_SCREENING
+            withContext(Dispatchers.IO) {
+                coordinator.stateStore.updatePreferences {
+                    it.copy(awaitingPermissionName = null, awaitingPermissionSinceMillis = 0L)
+                }
+                refreshProbesInternal()
+            }
+            val held = withContext(Dispatchers.IO) {
+                DndReturnHandoffCodec.pollUntilGranted(
+                    maxAttempts = 4,
+                    retryDelayMs = 220L,
+                ) {
+                    coordinator.appsContactsAdapter.isCallScreeningRoleHeld()
+                }
+            }
+            _verifyingPermission.value = null
+            if (held) {
+                _callScreeningRetryCount.value = 0
+                _callScreeningLaunchFailed.value = false
+            } else {
+                _callScreeningRetryCount.value += 1
+            }
+            withContext(Dispatchers.IO) {
+                refreshProbesInternal()
+            }
+        }
+    }
+
+    /**
+     * Debug-only: applies an isolated in-memory permission scenario for QA testing.
+     * Strictly no-op in release builds.
+     */
+    fun applyPermissionSimulation(simulation: PermissionFlowSimulation) {
+        if (!isAuthorTestingAvailable()) return
+        _permissionSimulation.value = simulation
+        if (simulation.simulateDelayedSync) {
+            _verifyingPermission.value = ManagedPermission.DND_CORE
+            _dndSyncDelayed.value = true
+        } else {
+            _verifyingPermission.value = null
+            _dndSyncDelayed.value = false
+        }
+        _dndSettingsLaunchFailed.value = simulation.forceSettingsLaunchFailure
+        viewModelScope.launch(Dispatchers.IO) { refreshProbesInternal() }
+    }
+
+    fun resetPermissionSimulation() {
+        _permissionSimulation.value = PermissionFlowSimulation.Inactive
+        _verifyingPermission.value = null
+        _dndSyncDelayed.value = false
+        _dndSettingsLaunchFailed.value = false
+        _callScreeningLaunchFailed.value = false
+        viewModelScope.launch(Dispatchers.IO) { refreshProbesInternal() }
+    }
+
+    fun simulateExitAndResumeOnboarding(targetStage: OnboardingStage) {
+        if (!isAuthorTestingAvailable()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.stateStore.updatePreferences {
+                it.copy(
+                    onboardingLanguageChosen = true,
+                    onboardingCompleted = false,
+                    onboardingPaused = false,
+                    onboardingStageName = targetStage.name,
+                )
+            }
+            refreshProbesInternal()
+        }
     }
 
     fun resolveQuietieRuleSettingsRoute(): PermissionIntentRoute {
@@ -673,16 +808,23 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (returnedFrom == ManagedPermission.DND_CORE) {
-                // Brief OEM-resilient retry poll (e.g., OPPO ColorOS propagation delay after Settings toggle)
+                // Bounded OEM-resilient retry poll (~1.25s max) for slow OS state propagation.
+                var pollAttempt = 0
                 val dndGranted = withContext(Dispatchers.IO) {
                     DndReturnHandoffCodec.pollUntilGranted(
-                        maxAttempts = 3,
-                        retryDelayMs = 200L,
+                        maxAttempts = 5,
+                        retryDelayMs = 250L,
                     ) {
+                        pollAttempt += 1
+                        if (pollAttempt >= 2 && !_dndSyncDelayed.value) {
+                            _dndSyncDelayed.value = true
+                            refreshProbesInternal()
+                        }
                         coordinator.syncWithSystemDndState()
                         coordinator.dndAdapter.isPolicyAccessGranted()
                     }
                 }
+                _dndSyncDelayed.value = false
 
                 if (!dndGranted) {
                     _verifyingPermission.value = null
@@ -705,8 +847,21 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            // General resume (or return from Notification Listener / Call Screening / Usage Access)
-            if (returnedFrom != null) {
+            if (returnedFrom == ManagedPermission.NOTIFICATION_LISTENER) {
+                // Wait briefly for Android to bind the NotificationListenerService after grant.
+                withContext(Dispatchers.IO) {
+                    DndReturnHandoffCodec.pollUntilGranted(
+                        maxAttempts = 4,
+                        retryDelayMs = 250L,
+                    ) {
+                        val granted = QuietieNotificationListenerService.isEnabledInSettings(getApplication())
+                        if (granted) {
+                            QuietieNotificationListenerService.requestRebindIfNeeded(getApplication())
+                        }
+                        granted && QuietieNotificationListenerService.isConnected.value
+                    }
+                }
+            } else if (returnedFrom != null) {
                 delay(320L)
             }
             val dndGranted = withContext(Dispatchers.IO) {
@@ -881,10 +1036,40 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
         val snap = coordinator.capabilityProbe.snapshotEnvironment()
         _envSnapshot.value = snap
         _capabilities.value = coordinator.capabilityProbe.buildCapabilityReport(snap)
+        val debugEnabled = isAuthorTestingAvailable()
+        val sim = _permissionSimulation.value
+        _resolvedRoutes.value = mapOf(
+            ManagedPermission.DND_CORE to sim.overrideRoute(
+                ManagedPermission.DND_CORE,
+                coordinator.intentRouter.resolveDndAccessRoute(),
+                debugEnabled,
+            ),
+            ManagedPermission.NOTIFICATION_LISTENER to sim.overrideRoute(
+                ManagedPermission.NOTIFICATION_LISTENER,
+                coordinator.intentRouter.resolveNotificationListenerRoute(),
+                debugEnabled,
+            ),
+            ManagedPermission.CALL_SCREENING to sim.overrideRoute(
+                ManagedPermission.CALL_SCREENING,
+                coordinator.intentRouter.resolveCallScreeningRoleRoute(),
+                debugEnabled,
+            ),
+            ManagedPermission.USAGE_ACCESS to sim.overrideRoute(
+                ManagedPermission.USAGE_ACCESS,
+                coordinator.intentRouter.resolveUsageAccessRoute(),
+                debugEnabled,
+            ),
+        )
         _permissionGateReport.value = coordinator.evaluatePermissionGate(
             requestingPermission = _requestingPermission.value,
             verifyingPermission = _verifyingPermission.value,
             dndFunctionalFailed = dndFunctionalFailed,
+            dndSettingsLaunchFailed = _dndSettingsLaunchFailed.value,
+            dndSyncDelayed = _dndSyncDelayed.value,
+            callScreeningRetryCount = _callScreeningRetryCount.value,
+            callScreeningLaunchFailed = _callScreeningLaunchFailed.value,
+            debugSimulation = sim,
+            debugTestingEnabled = debugEnabled,
         )
     }
 

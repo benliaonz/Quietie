@@ -1714,25 +1714,7 @@ fun SettingsTabScreen(
     val extra = LocalQuietieColors.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
     var versionTapCount by remember { mutableIntStateOf(0) }
-    val isZhCn = language == QuietieLanguage.ZH_CN
-    val isZhTw = language == QuietieLanguage.ZH_TW
-    val themeName = when (themeMode) {
-        QuietieThemeMode.ZEN -> if (isZhCn) "禅意浅色" else if (isZhTw) "禪意淺色" else "Zen Light"
-        QuietieThemeMode.ZEN_DARK -> if (isZhCn) "禅意深色" else if (isZhTw) "禪意深色" else "Zen Dark"
-        QuietieThemeMode.SOFT_UI -> if (isZhCn) "柔光浮雕" else if (isZhTw) "柔光浮雕" else "Soft UI"
-        QuietieThemeMode.MIDNIGHT -> if (isZhCn) "午夜石墨" else if (isZhTw) "午夜石墨" else "Midnight"
-        QuietieThemeMode.SAKURA_MILK -> if (isZhCn) "樱花初雪" else if (isZhTw) "櫻花初雪" else "Sakura Milk"
-        QuietieThemeMode.LAVENDER_CLOUD -> if (isZhCn) "微风薰衣草" else if (isZhTw) "微風薰衣草" else "Lavender Cloud"
-        QuietieThemeMode.MINT_CREAM -> if (isZhCn) "海盐薄荷" else if (isZhTw) "海鹽薄荷" else "Mint Cream"
-        QuietieThemeMode.PEACH_LATTE -> if (isZhCn) "蜜桃奶杏" else if (isZhTw) "蜜桃奶杏" else "Peach Latte"
-        QuietieThemeMode.VELVET_ROSE -> if (isZhCn) "丝绒玫瑰" else if (isZhTw) "絲絨玫瑰" else "Velvet Rose"
-        QuietieThemeMode.STARRY_LILAC -> if (isZhCn) "星空香芋" else if (isZhTw) "星空香芋" else "Starry Lilac"
-        QuietieThemeMode.CYBER_NEON -> if (isZhCn) "赛博霓虹" else if (isZhTw) "賽博霓虹" else "Cyber Neon"
-        QuietieThemeMode.TITANIUM_STEALTH -> if (isZhCn) "钛金暗影" else if (isZhTw) "鈦金暗影" else "Titanium Stealth"
-        QuietieThemeMode.MATRIX_TERMINAL -> if (isZhCn) "矩阵绿光" else if (isZhTw) "矩陣綠光" else "Matrix Terminal"
-        QuietieThemeMode.COBALT_MECHA -> if (isZhCn) "钴蓝机甲" else if (isZhTw) "鈷藍機甲" else "Cobalt Mecha"
-        QuietieThemeMode.CRIMSON_OVERDRIVE -> if (isZhCn) "赤焰超频" else if (isZhTw) "赤焰超頻" else "Crimson Overdrive"
-    }
+    val themeName = QuietieLocalization.themeName(themeMode, language)
     val proBadge = QuietieLocalization.proBadge(entitlement, language)
 
     val experienceRows = listOf(

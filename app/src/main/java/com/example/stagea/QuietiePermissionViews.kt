@@ -68,11 +68,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.example.poc.permission.DeviceCompatibilityAdvisor
 import com.example.poc.permission.DeviceOemFamily
+import com.example.poc.permission.FailureCategory
 import com.example.poc.permission.FunctionalCheckResult
 import com.example.poc.permission.LayeredVerificationSnapshot
 import com.example.poc.permission.ManagedPermission
 import com.example.poc.permission.OemGuidanceSpec
 import com.example.poc.permission.PermissionGateRecord
+import com.example.poc.permission.PermissionRouteKind
 import com.example.poc.permission.PermissionState
 import com.example.poc.permission.VerificationLayerStatus
 import com.example.ui.theme.LocalQuietieColors
@@ -98,11 +100,13 @@ fun DndPermissionGateSheet(
     onRepairDndRule: () -> Unit = onRunSafeDndCheck,
     supportsDirectRuleSettings: Boolean = false,
     strings: QuietieStrings = stringsFor(QuietieLanguage.EN),
+    resolvedRouteKind: PermissionRouteKind? = null,
 ) {
     val extra = LocalQuietieColors.current
     val haptic = LocalHapticFeedback.current
     val lang = LocalQuietieLanguage.current
     val dndCopy = remember(dndRecord, lang) { QuietieLocalization.permissionRecord(dndRecord, lang) }
+    val effectiveRouteKind = resolvedRouteKind ?: dndRecord.routeKind ?: PermissionRouteKind.PERMISSION_APP_LIST
     val oemSpec = remember(oemFamily, dndRecord.state, lang) {
         QuietieLocalization.oemGuidance(
             permission = ManagedPermission.DND_CORE,
@@ -186,16 +190,6 @@ fun DndPermissionGateSheet(
                 }
 
                 PermissionState.READY -> {
-                    val checkScale = remember { Animatable(0.7f) }
-                    LaunchedEffect(Unit) {
-                        checkScale.animateTo(
-                            targetValue = 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                        )
-                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -204,21 +198,7 @@ fun DndPermissionGateSheet(
                             .padding(vertical = 8.dp)
                             .testTag("pvg_dnd_ready_view"),
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(56.dp)
-                                .scale(checkScale.value)
-                                .clip(CircleShape)
-                                .background(extra.primaryButtonBg.copy(alpha = 0.14f)),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = tr("Verified", "已验证", "已驗證"),
-                                tint = extra.primaryButtonBg,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
+                        PermissionVerifiedCelebration(size = 76.dp, playHaptic = false)
                         Text(
                             text = strings.dndReadyTitle,
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
@@ -227,7 +207,7 @@ fun DndPermissionGateSheet(
                         Text(
                             text = strings.dndReadyAutoContinue,
                             style = MaterialTheme.typography.bodySmall,
-                            color = extra.primaryButtonBg,
+                            color = extra.statusDotGreen,
                         )
                         LayeredVerificationPills(layers = dndRecord.layers, localizedCopy = dndCopy)
                         QuietiePillButton(
@@ -351,6 +331,19 @@ fun DndPermissionGateSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    AdaptivePermissionRouteGuide(
+                        routeKind = effectiveRouteKind,
+                        forceExpandedList = dndRecord.retryCount >= 2 &&
+                            effectiveRouteKind != PermissionRouteKind.UNAVAILABLE &&
+                            effectiveRouteKind != PermissionRouteKind.APP_INFO_FALLBACK,
+                    )
+                    if (dndRecord.retryCount > 0 || dndRecord.failureCategory == FailureCategory.SETTINGS_LAUNCH_FAILED) {
+                        ProgressiveFailureRecoveryCard(
+                            record = dndRecord,
+                            oemFamily = oemFamily,
+                            onRetry = onOpenDndSettings,
+                        )
+                    }
                     OemGuidanceCard(spec = oemSpec, initiallyExpanded = true)
                     QuietiePillButton(
                         text = tr("Open Do Not Disturb settings", "前往系统勿扰设置", "前往系統勿擾設定"),
@@ -382,13 +375,8 @@ fun DndPermissionGateSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    NumberedStepsCard(
-                        title = tr("What to tap in Android settings", "在系统设置中的操作步骤", "在系統設定中的操作步驟"),
-                        steps = listOf(
-                            tr("Tap Quietie in the Do Not Disturb list.", "在勿扰权限列表中轻点 Quietie。", "在勿擾權限清單中輕點 Quietie。"),
-                            tr("Turn on Allow Do Not Disturb.", "打开「允许勿扰权限」开关。", "開啟「允許勿擾權限」開關。"),
-                            tr("Return to Quietie — readiness verifies automatically.", "返回 Quietie，应用将自动完成核验。", "返回 Quietie，應用將自動完成核驗。"),
-                        ),
+                    AdaptivePermissionRouteGuide(
+                        routeKind = effectiveRouteKind,
                     )
                     OemGuidanceCard(
                         spec = oemSpec,

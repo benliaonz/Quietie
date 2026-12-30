@@ -63,6 +63,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.poc.permission.OnboardingStage
+import com.example.poc.permission.PermissionFlowSimulation
 import com.example.poc.platform.PlaybackPreviewResult
 import com.example.ui.theme.LocalQuietieColors
 import kotlinx.coroutines.Job
@@ -1084,6 +1086,10 @@ fun AuthorTestingPanelSheet(
     onSelectPro: () -> Unit,
     onLockAuthorMode: () -> Unit,
     onDismiss: () -> Unit,
+    permissionSimulation: PermissionFlowSimulation = PermissionFlowSimulation.Inactive,
+    onApplyPermissionSimulation: (PermissionFlowSimulation) -> Unit = {},
+    onResetPermissionSimulation: () -> Unit = {},
+    onSimulateExitAndResume: (OnboardingStage) -> Unit = {},
 ) {
     val extra = LocalQuietieColors.current
     val options = listOf(
@@ -1185,7 +1191,88 @@ fun AuthorTestingPanelSheet(
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = tr("Permission Flow Simulator (Debug Only)", "权限与引导流程模拟器（仅调试版）", "權限與引導流程模擬器（僅偵錯版）"),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = tr(
+                    "In-memory only. Never bypasses real checks in release builds.",
+                    "仅内存生效，不会在正式版中绕过任何真实权限验证。",
+                    "僅記憶體生效，不會在正式版中繞過任何真實權限驗證。",
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (permissionSimulation.active) {
+                Spacer(modifier = Modifier.height(10.dp))
+                SimulationActiveBanner(
+                    label = permissionSimulation.activeScenarioLabel,
+                    onReset = onResetPermissionSimulation,
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            val simScenarios = listOf(
+                Triple("sim_direct", tr("Direct toggle page", "直达开关页", "直達開關頁"), PermissionFlowSimulation.directTogglePage()),
+                Triple("sim_list", tr("App list only", "仅应用列表", "僅應用清單"), PermissionFlowSimulation.appListOnly()),
+                Triple("sim_launch_fail", tr("Settings launch failed", "设置页打开失败", "設定頁開啟失敗"), PermissionFlowSimulation.settingsLaunchFailure()),
+                Triple("sim_first_deny", tr("First denial (1x)", "首次拒绝", "首次拒絕"), PermissionFlowSimulation.firstDenial()),
+                Triple("sim_repeat_fail", tr("Repeated failures (3x)", "连续失败（3次）", "連續失敗（3次）"), PermissionFlowSimulation.repeatedFailures()),
+                Triple("sim_sync_delay", tr("Delayed OS sync", "系统状态同步延迟", "系統狀態同步延遲"), PermissionFlowSimulation.delayedOsSync()),
+                Triple("sim_disconnected", tr("Listener disconnected", "监听服务断开", "監聽服務斷線"), PermissionFlowSimulation.serviceDisconnected()),
+                Triple("sim_revoked", tr("Permission revoked", "权限被外部撤销", "權限被外部撤銷"), PermissionFlowSimulation.permissionRevoked()),
+                Triple("sim_no_call", tr("No Call Screening device", "无通话筛选设备", "無通話篩選裝置"), PermissionFlowSimulation.noCallScreeningDevice()),
+            )
+            simScenarios.forEach { (tag, label, sim) ->
+                val isSelected = permissionSimulation.active && permissionSimulation.activeScenarioLabel == sim.activeScenarioLabel
+                QuietieCard(
+                    cornerRadius = 14.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    onClick = { onApplyPermissionSimulation(sim) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("author_$tag"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = if (isSelected) extra.primaryButtonBg else MaterialTheme.colorScheme.onSurface,
+                        )
+                        QuietieCheckbox(checked = isSelected)
+                    }
+                }
+            }
+            QuietiePillButton(
+                text = tr("Simulate mid-setup exit & resume (DND)", "模拟中途退出并恢复（勿扰步骤）", "模擬中途退出並恢復（勿擾步驟）"),
+                style = QuietieButtonStyle.OUTLINED,
+                onClick = {
+                    onSimulateExitAndResume(OnboardingStage.ENABLE_CORE_DND)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "author_sim_resume_dnd",
+            )
             Spacer(modifier = Modifier.height(8.dp))
+            QuietiePillButton(
+                text = tr("Reset to real device state", "恢复真实设备状态", "還原真實裝置狀態"),
+                style = QuietieButtonStyle.SECONDARY,
+                onClick = onResetPermissionSimulation,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "author_sim_reset",
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(modifier = Modifier.height(12.dp))
             QuietiePillButton(
                 text = tr("Lock Author Mode", "锁定作者模式", "鎖定作者模式"),
                 style = QuietieButtonStyle.OUTLINED,

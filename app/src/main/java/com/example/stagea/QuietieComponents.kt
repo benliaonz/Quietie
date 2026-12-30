@@ -568,7 +568,10 @@ fun QuietieCentralSwitch(
                     label = "hero_symbol_morph",
                 ) { target ->
                     when (target) {
-                        PreviewEffectiveState.NORMAL -> RadiantGoldenSunIcon(modifier = Modifier.size(68.dp))
+                        PreviewEffectiveState.NORMAL -> RadiantGoldenSunIcon(
+                            sunGlow = extra.ambientSunGlow,
+                            modifier = Modifier.size(68.dp),
+                        )
                         PreviewEffectiveState.QUIET -> Icon(
                             imageVector = Icons.Filled.DarkMode,
                             contentDescription = null,
@@ -630,18 +633,24 @@ fun QuietieCentralSwitch(
  * matching the warm sunlit Normal state in the reference video (00:02–00:03).
  */
 @Composable
-private fun RadiantGoldenSunIcon(modifier: Modifier = Modifier) {
+private fun RadiantGoldenSunIcon(
+    sunGlow: Color,
+    modifier: Modifier = Modifier,
+) {
     Canvas(modifier = modifier) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val coreRadius = size.minDimension * 0.24f
+        val brightHighlight = androidx.compose.ui.graphics.lerp(sunGlow, Color.White, 0.58f)
+        val midCore = androidx.compose.ui.graphics.lerp(sunGlow, Color.White, 0.22f)
+        val deepCore = androidx.compose.ui.graphics.lerp(sunGlow, Color(0xFFB55D08), 0.28f)
 
         // Soft warm sunlit bloom right behind the sun core
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    ZenSunCoreLight.copy(alpha = 0.55f),
-                    ZenSunCoreDeep.copy(alpha = 0.20f),
+                    midCore.copy(alpha = 0.55f),
+                    deepCore.copy(alpha = 0.20f),
                     Color.Transparent,
                 ),
                 center = Offset(cx, cy),
@@ -661,7 +670,7 @@ private fun RadiantGoldenSunIcon(modifier: Modifier = Modifier) {
             val dy = sin(angleRad).toFloat()
             drawLine(
                 brush = Brush.linearGradient(
-                    colors = listOf(ZenSunCoreLight, ZenSunCoreDeep),
+                    colors = listOf(midCore, deepCore),
                     start = Offset(cx + dx * rayInner, cy + dy * rayInner),
                     end = Offset(cx + dx * rayOuter, cy + dy * rayOuter),
                 ),
@@ -675,7 +684,7 @@ private fun RadiantGoldenSunIcon(modifier: Modifier = Modifier) {
         // Luminous warm golden sun sphere
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFFFE599), ZenSunCoreLight, ZenSunCoreDeep),
+                colors = listOf(brightHighlight, midCore, deepCore),
                 center = Offset(cx - coreRadius * 0.25f, cy - coreRadius * 0.25f),
                 radius = coreRadius * 1.35f,
             ),
