@@ -122,6 +122,7 @@ fun OnboardingPreviewView(
     discoveredApps: List<PreviewAppRule> = emptyList(),
     configuredPeople: List<PreviewPersonRule> = emptyList(),
     onQuickAddApp: (PreviewAppRule) -> Unit = {},
+    onRemoveApp: (String) -> Unit = {},
     onLaunchContactPicker: () -> Unit = onOpenAddPeople,
     onRemovePerson: (String) -> Unit = {},
     onRequestCallScreeningRole: () -> Unit = {},
@@ -680,10 +681,24 @@ fun OnboardingPreviewView(
                         // STEP 4: MY APPS (Frosted grouped list + sleek search pill)
                         OnboardingStage.MY_APPS -> {
                             val existingIds = remember(configuredApps) { configuredApps.map { it.id }.toSet() }
-                            val recommended = remember(discoveredApps, configuredApps) {
-                                (configuredApps + discoveredApps.filterNot { it.id in existingIds })
-                                    .distinctBy { it.id }
-                                    .take(8)
+                            var seenApps by remember { mutableStateOf<List<PreviewAppRule>>(emptyList()) }
+                            val recommended = remember(seenApps, configuredApps, discoveredApps) {
+                                val byId = LinkedHashMap<String, PreviewAppRule>()
+                                seenApps.forEach { byId[it.id] = it }
+                                configuredApps.forEach { byId[it.id] = it }
+                                if (byId.size < 8) {
+                                    discoveredApps.forEach { app ->
+                                        if (byId.size < 8 && app.id !in byId) {
+                                            byId[app.id] = app
+                                        }
+                                    }
+                                }
+                                byId.values.toList()
+                            }
+                            LaunchedEffect(recommended) {
+                                if (seenApps != recommended) {
+                                    seenApps = recommended
+                                }
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -719,7 +734,9 @@ fun OnboardingPreviewView(
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clickable(enabled = !isAdded) { onQuickAddApp(app) }
+                                                        .clickable {
+                                                            if (isAdded) onRemoveApp(app.id) else onQuickAddApp(app)
+                                                        }
                                                         .padding(horizontal = 16.dp, vertical = 12.dp)
                                                         .testTag("on03_app_${app.id}"),
                                                 ) {

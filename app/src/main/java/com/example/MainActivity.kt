@@ -724,6 +724,7 @@ private fun QuietieAppShell(
                             discoveredApps = discoveredLauncherApps,
                             configuredPeople = people,
                             onQuickAddApp = { app -> viewModel.addApps(listOf(app)) },
+                            onRemoveApp = { appId -> viewModel.removeApp(appId) },
                             onLaunchContactPicker = { launchPhoneContactPicker() },
                             onRequestCallScreeningRole = { launchCallScreeningRoleRequest() },
                             onOpenUsageAccess = { activeModal = PreviewModal.UsageAccess },

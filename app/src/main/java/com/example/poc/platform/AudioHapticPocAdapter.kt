@@ -30,6 +30,10 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.poc.domain.HapticPatternSpec
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 data class AudioHapticHardwareInfo(
     val hasVibrator: Boolean,
@@ -44,6 +48,13 @@ data class AudioHapticHardwareInfo(
 internal data class QuietRuleToneRouting(
     val shouldPlay: Boolean,
     val useAlarmUsage: Boolean = false,
+    val gain: Float = 1.0f,
+    val skipReason: String? = null,
+)
+
+internal data class UiCueSoundDecision(
+    val shouldPlay: Boolean,
+    val useMediaUsage: Boolean = false,
     val gain: Float = 1.0f,
     val skipReason: String? = null,
 )
@@ -73,10 +84,21 @@ data class ImportedSafAudio(
 class AudioHapticPocAdapter(private val context: Context) {
 
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val notificationManager: NotificationManager? = context.getSystemService(NotificationManager::class.java)
     private var activeRingtone: Ringtone? = null
     private var activeAudioTrack: AudioTrack? = null
     private var activeMediaPlayer: MediaPlayer? = null
     private var activeFocusRequest: AudioFocusRequest? = null
+
+    private val uiCueLock = Any()
+    private val uiCuePcmCache = ConcurrentHashMap<UiTactileCue, ShortArray>()
+    private val uiCueExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "QuietieUiCue").apply { isDaemon = true }
+    }
+    private var activeUiSwitchTrack: AudioTrack? = null
+    private var activeUiSwitchReleaseTask: ScheduledFuture<*>? = null
+    private var activeUiTickTrack: AudioTrack? = null
+    private var activeUiTickReleaseTask: ScheduledFuture<*>? = null
 
     fun probeHardware(): AudioHapticHardwareInfo {
         val vibrator = resolveVibrator()
@@ -247,11 +269,69 @@ class AudioHapticPocAdapter(private val context: Context) {
     }
 
     /**
-     * Plays a subtle tactile haptic pulse + gentle synthesized chime (respecting ringer mode & volume)
-     * so hero switch toggles, segmented tabs, and slider detents feel tactile and serene.
+     * Single source of truth for whether UI button feedback audio should play:
+     * - If DND is already active (Quietie's rule or system DND) -> silent.
+     * - If the system is in Silent or Vibrate mode -> silent.
+     * - If notification volume is 0% -> silent.
+     * - Otherwise (DND off and system ringer is Normal with volume > 0) -> play smoothly.
+     *   Uses USAGE_MEDIA (gain-matched to notification volume) when media volume > 0 so that
+     *   tapping Normal -> Quiet isn't clipped mid-chime when Quietie's DND rule turns on moments later.
+     */
+    internal fun resolveUiCueSoundDecision(
+        isDndActive: Boolean,
+        ringerModeLabel: String,
+        notificationVolumePercent: Int,
+        mediaVolumePercent: Int,
+    ): UiCueSoundDecision {
+        if (isDndActive) {
+            return UiCueSoundDecision(
+                shouldPlay = false,
+                skipReason = "Do Not Disturb is active; UI button sound suppressed.",
+            )
+        }
+        if (ringerModeLabel != "Normal") {
+            return UiCueSoundDecision(
+                shouldPlay = false,
+                skipReason = "System is in $ringerModeLabel mode; UI button sound suppressed.",
+            )
+        }
+        if (notificationVolumePercent <= 0) {
+            return UiCueSoundDecision(
+                shouldPlay = false,
+                skipReason = "Notification volume is 0%; UI button sound suppressed.",
+            )
+        }
+        if (mediaVolumePercent > 0) {
+            val scaledGain = (notificationVolumePercent.toFloat() / mediaVolumePercent.toFloat())
+                .coerceIn(0.25f, 1.0f)
+            return UiCueSoundDecision(
+                shouldPlay = true,
+                useMediaUsage = true,
+                gain = scaledGain,
+            )
+        }
+        return UiCueSoundDecision(
+            shouldPlay = true,
+            useMediaUsage = false,
+            gain = 1.0f,
+        )
+    }
+
+    private fun isSystemDndActive(): Boolean {
+        val nm = notificationManager ?: return false
+        return runCatching {
+            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Plays a subtle tactile haptic pulse + gentle cached chime.
+     * - Sound policy is evaluated strictly at tap time (before any mode toggle mutates DND).
+     * - Audio synthesis, AudioTrack creation, and cleanup run on a dedicated daemon thread
+     *   so the main Compose UI thread stays smooth and glitch-free.
      */
     fun playUiCue(cue: UiTactileCue) {
-        // 1. Crisp micro-haptic feedback
+        // 1. Crisp micro-haptic feedback (silent tactile response regardless of DND)
         val vibrator = resolveVibrator()
         if (vibrator != null && runCatching { vibrator.hasVibrator() }.getOrDefault(false)) {
             runCatching {
@@ -269,22 +349,129 @@ class AudioHapticPocAdapter(private val context: Context) {
             }
         }
 
-        // 2. Gentle acoustic chime only when device ringer is Normal and volume > 0
+        // 2. Capture DND + ringer state at tap time so toggling Normal -> Quiet can't race ahead
+        //    and falsely suppress or clip the cue.
+        val isDndActiveAtTap = isSystemDndActive()
         val info = probeHardware()
-        if (info.ringerModeLabel != "Normal" || info.notificationVolumePercent <= 0) return
+        val decision = resolveUiCueSoundDecision(
+            isDndActive = isDndActiveAtTap,
+            ringerModeLabel = info.ringerModeLabel,
+            notificationVolumePercent = info.notificationVolumePercent,
+            mediaVolumePercent = info.mediaVolumePercent,
+        )
+        if (!decision.shouldPlay) return
 
+        // 3. Play pre-synthesized cached PCM on the background UI-cue executor so tapping never stutters.
+        runCatching {
+            uiCueExecutor.execute {
+                playCachedUiCueTrack(cue, decision)
+            }
+        }
+    }
+
+    private fun playCachedUiCueTrack(cue: UiTactileCue, decision: UiCueSoundDecision) {
         val spec = when (cue) {
             UiTactileCue.SWITCH_TO_NORMAL -> QuietieSoundSynthesizer.uiSwitchToNormalSpec
             UiTactileCue.SWITCH_TO_QUIET -> QuietieSoundSynthesizer.uiSwitchToQuietSpec
             UiTactileCue.SOFT_TICK -> QuietieSoundSynthesizer.uiSoftTickSpec
         }
-        runCatching {
-            activeAudioTrack?.pause()
-            activeAudioTrack?.flush()
-            activeAudioTrack?.release()
+        val pcm = uiCuePcmCache.getOrPut(cue) {
+            QuietieSoundSynthesizer.synthesizeUiCuePcm16(spec)
         }
-        activeAudioTrack = null
-        playSynthesizedSpec(spec, info.notificationVolumePercent, auditionOnMedia = false)
+        val attributes = AudioAttributes.Builder()
+            .setUsage(
+                if (decision.useMediaUsage) AudioAttributes.USAGE_MEDIA
+                else AudioAttributes.USAGE_NOTIFICATION,
+            )
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val isTick = cue == UiTactileCue.SOFT_TICK
+        // Keep switch chimes and short ticks on separate slots so a quick tick doesn't cut off a chime.
+        releaseUiCueSlot(isTick)
+
+        runCatching {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(QuietieSoundSynthesizer.SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+
+            track.write(pcm, 0, pcm.size)
+            track.setVolume(decision.gain.coerceIn(0.05f, 1.0f))
+            track.play()
+
+            val durationMs = ((pcm.size.toLong() * 1000L) / QuietieSoundSynthesizer.SAMPLE_RATE) + 120L
+            synchronized(uiCueLock) {
+                val releaseTask = uiCueExecutor.schedule(
+                    { releaseSpecificUiTrack(track, isTick) },
+                    durationMs,
+                    TimeUnit.MILLISECONDS,
+                )
+                if (isTick) {
+                    activeUiTickTrack = track
+                    activeUiTickReleaseTask = releaseTask
+                } else {
+                    activeUiSwitchTrack = track
+                    activeUiSwitchReleaseTask = releaseTask
+                }
+            }
+        }
+    }
+
+    private fun releaseUiCueSlot(isTick: Boolean) {
+        val (task, track) = synchronized(uiCueLock) {
+            if (isTick) {
+                val pair = activeUiTickReleaseTask to activeUiTickTrack
+                activeUiTickReleaseTask = null
+                activeUiTickTrack = null
+                pair
+            } else {
+                val pair = activeUiSwitchReleaseTask to activeUiSwitchTrack
+                activeUiSwitchReleaseTask = null
+                activeUiSwitchTrack = null
+                pair
+            }
+        }
+        task?.cancel(false)
+        safelyReleaseAudioTrack(track)
+    }
+
+    private fun releaseSpecificUiTrack(track: AudioTrack, isTick: Boolean) {
+        val shouldRelease = synchronized(uiCueLock) {
+            if (isTick && activeUiTickTrack === track) {
+                activeUiTickTrack = null
+                activeUiTickReleaseTask = null
+                true
+            } else if (!isTick && activeUiSwitchTrack === track) {
+                activeUiSwitchTrack = null
+                activeUiSwitchReleaseTask = null
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldRelease) {
+            safelyReleaseAudioTrack(track)
+        }
+    }
+
+    private fun safelyReleaseAudioTrack(track: AudioTrack?) {
+        if (track == null) return
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+                track.flush()
+            }
+            track.release()
+        }
     }
 
     fun previewHaptic(pattern: HapticPatternSpec): PlaybackPreviewResult {
@@ -939,6 +1126,8 @@ class AudioHapticPocAdapter(private val context: Context) {
             activeMediaPlayer?.release()
         }
         activeMediaPlayer = null
+        releaseUiCueSlot(isTick = false)
+        releaseUiCueSlot(isTick = true)
         abandonAudioFocus()
     }
 

@@ -182,6 +182,20 @@ object QuietieSoundSynthesizer {
     }
 
     /**
+     * Wraps [synthesizePcm16] with a brief silent lead-in (20ms) and tail (24ms)
+     * so UI button chimes wake idle audio paths smoothly without clipping or end pops,
+     * while adding no perceptible tap latency.
+     */
+    fun synthesizeUiCuePcm16(spec: SynthesizedAudioSpec): ShortArray {
+        val core = synthesizePcm16(spec)
+        val leadInSamples = (0.020 * SAMPLE_RATE).roundToInt()
+        val tailSamples = (0.024 * SAMPLE_RATE).roundToInt()
+        val padded = ShortArray(leadInSamples + core.size + tailSamples)
+        System.arraycopy(core, 0, padded, leadInSamples, core.size)
+        return padded
+    }
+
+    /**
      * Generates a complete 16-bit mono PCM WAV byte array optimized for real-world Android 15
      * background notification alerts:
      * - 180ms silent lead-in wakes idle phone speaker amplifiers / audio DSPs cleanly.
