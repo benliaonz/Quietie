@@ -16,6 +16,7 @@ import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.SoundPool
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -95,6 +96,13 @@ class AudioHapticPocAdapter(private val context: Context) {
     private val uiCueExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "QuietieUiCue").apply { isDaemon = true }
     }
+    private val mediaSoundIds = ConcurrentHashMap<UiTactileCue, Int>()
+    private val notifSoundIds = ConcurrentHashMap<UiTactileCue, Int>()
+    private val loadedMediaSounds = ConcurrentHashMap<Int, Boolean>()
+    private val loadedNotifSounds = ConcurrentHashMap<Int, Boolean>()
+    @Volatile private var mediaSoundPool: SoundPool? = null
+    @Volatile private var notifSoundPool: SoundPool? = null
+    @Volatile private var uiCuesWarmed = false
     private var activeUiSwitchTrack: AudioTrack? = null
     private var activeUiSwitchReleaseTask: ScheduledFuture<*>? = null
     private var activeUiTickTrack: AudioTrack? = null
@@ -325,10 +333,108 @@ class AudioHapticPocAdapter(private val context: Context) {
     }
 
     /**
-     * Plays a subtle tactile haptic pulse + gentle cached chime.
+     * Pre-renders the 3 UI cue WAVs (48 kHz, raised-cosine envelopes) once on a background
+     * daemon thread and loads them into low-latency SoundPool instances so button presses
+     * play smoothly with zero AudioTrack churn or resampling jitter.
+     */
+    fun warmUpUiCues() {
+        if (uiCuesWarmed) return
+        runCatching {
+            uiCueExecutor.execute {
+                ensureUiSoundPoolsReady()
+            }
+        }
+    }
+
+    private fun ensureUiSoundPoolsReady() {
+        if (uiCuesWarmed && mediaSoundPool != null && notifSoundPool != null) return
+        synchronized(uiCueLock) {
+            if (uiCuesWarmed && mediaSoundPool != null && notifSoundPool != null) return
+            val cueDir = File(context.cacheDir, "quietie_ui_cues").apply { mkdirs() }
+            val wavFiles = LinkedHashMap<UiTactileCue, File>()
+            UiTactileCue.entries.forEach { cue ->
+                val spec = uiCueSpec(cue)
+                val pcm = uiCuePcmCache.getOrPut(cue) {
+                    QuietieSoundSynthesizer.synthesizeUiCuePcm16(spec)
+                }
+                val wavFile = File(cueDir, "ui_cue_${cue.name.lowercase()}_48k.wav")
+                runCatching {
+                    val wavBytes = QuietieSoundSynthesizer.encodePcm16ToWav(
+                        pcm = pcm,
+                        sampleRate = QuietieSoundSynthesizer.UI_CUE_SAMPLE_RATE,
+                    )
+                    if (!wavFile.exists() || wavFile.length().toInt() != wavBytes.size) {
+                        wavFile.writeBytes(wavBytes)
+                    }
+                    wavFiles[cue] = wavFile
+                }
+            }
+
+            if (mediaSoundPool == null) {
+                mediaSoundPool = SoundPool.Builder()
+                    .setMaxStreams(4)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .build()
+                    .also { pool ->
+                        pool.setOnLoadCompleteListener { _, sampleId, status ->
+                            if (status == 0) loadedMediaSounds[sampleId] = true
+                        }
+                        wavFiles.forEach { (cue, file) ->
+                            val id = runCatching { pool.load(file.absolutePath, 1) }.getOrDefault(0)
+                            if (id > 0) mediaSoundIds[cue] = id
+                        }
+                    }
+            }
+
+            if (notifSoundPool == null) {
+                notifSoundPool = SoundPool.Builder()
+                    .setMaxStreams(4)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .build()
+                    .also { pool ->
+                        pool.setOnLoadCompleteListener { _, sampleId, status ->
+                            if (status == 0) loadedNotifSounds[sampleId] = true
+                        }
+                        wavFiles.forEach { (cue, file) ->
+                            val id = runCatching { pool.load(file.absolutePath, 1) }.getOrDefault(0)
+                            if (id > 0) notifSoundIds[cue] = id
+                        }
+                    }
+            }
+            uiCuesWarmed = true
+        }
+    }
+
+    private fun uiCueSpec(cue: UiTactileCue): SynthesizedAudioSpec = when (cue) {
+        UiTactileCue.SWITCH_TO_NORMAL -> QuietieSoundSynthesizer.uiSwitchToNormalSpec
+        UiTactileCue.SWITCH_TO_QUIET -> QuietieSoundSynthesizer.uiSwitchToQuietSpec
+        UiTactileCue.SOFT_TICK -> QuietieSoundSynthesizer.uiSoftTickSpec
+    }
+
+    private fun readRingerModeLabel(): String {
+        val ringerMode = runCatching { audioManager?.ringerMode }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
+        return when (ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silent"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+            else -> "Normal"
+        }
+    }
+
+    /**
+     * Plays a subtle tactile haptic pulse + gentle pre-loaded chime.
      * - Sound policy is evaluated strictly at tap time (before any mode toggle mutates DND).
-     * - Audio synthesis, AudioTrack creation, and cleanup run on a dedicated daemon thread
-     *   so the main Compose UI thread stays smooth and glitch-free.
+     * - Only reads the minimum required state (DND filter, ringer mode, notif & media volume).
+     * - Audio playback uses pre-loaded 48 kHz SoundPool streams for instant, zero-pop polyphony.
      */
     fun playUiCue(cue: UiTactileCue) {
         // 1. Crisp micro-haptic feedback (silent tactile response regardless of DND)
@@ -352,29 +458,42 @@ class AudioHapticPocAdapter(private val context: Context) {
         // 2. Capture DND + ringer state at tap time so toggling Normal -> Quiet can't race ahead
         //    and falsely suppress or clip the cue.
         val isDndActiveAtTap = isSystemDndActive()
-        val info = probeHardware()
+        if (isDndActiveAtTap) return
+        val ringerLabel = readRingerModeLabel()
+        if (ringerLabel != "Normal") return
+        val notifPct = streamPercent(AudioManager.STREAM_NOTIFICATION)
+        val mediaPct = streamPercent(AudioManager.STREAM_MUSIC)
         val decision = resolveUiCueSoundDecision(
-            isDndActive = isDndActiveAtTap,
-            ringerModeLabel = info.ringerModeLabel,
-            notificationVolumePercent = info.notificationVolumePercent,
-            mediaVolumePercent = info.mediaVolumePercent,
+            isDndActive = false,
+            ringerModeLabel = ringerLabel,
+            notificationVolumePercent = notifPct,
+            mediaVolumePercent = mediaPct,
         )
         if (!decision.shouldPlay) return
 
-        // 3. Play pre-synthesized cached PCM on the background UI-cue executor so tapping never stutters.
+        // 3. Fast-path SoundPool play (zero AudioTrack churn, smooth overlapping tails).
+        val pool = if (decision.useMediaUsage) mediaSoundPool else notifSoundPool
+        val soundId = if (decision.useMediaUsage) mediaSoundIds[cue] else notifSoundIds[cue]
+        val loadedMap = if (decision.useMediaUsage) loadedMediaSounds else loadedNotifSounds
+        if (pool != null && soundId != null && loadedMap[soundId] == true) {
+            val g = decision.gain.coerceIn(0.05f, 1.0f)
+            runCatching {
+                val streamId = pool.play(soundId, g, g, if (cue == UiTactileCue.SOFT_TICK) 0 else 1, 0, 1.0f)
+                if (streamId != 0) return
+            }
+        }
+
+        // 4. First-tap fallback: warm up SoundPool and play cached 48 kHz PCM off the main thread.
         runCatching {
             uiCueExecutor.execute {
+                ensureUiSoundPoolsReady()
                 playCachedUiCueTrack(cue, decision)
             }
         }
     }
 
     private fun playCachedUiCueTrack(cue: UiTactileCue, decision: UiCueSoundDecision) {
-        val spec = when (cue) {
-            UiTactileCue.SWITCH_TO_NORMAL -> QuietieSoundSynthesizer.uiSwitchToNormalSpec
-            UiTactileCue.SWITCH_TO_QUIET -> QuietieSoundSynthesizer.uiSwitchToQuietSpec
-            UiTactileCue.SOFT_TICK -> QuietieSoundSynthesizer.uiSoftTickSpec
-        }
+        val spec = uiCueSpec(cue)
         val pcm = uiCuePcmCache.getOrPut(cue) {
             QuietieSoundSynthesizer.synthesizeUiCuePcm16(spec)
         }
@@ -387,7 +506,6 @@ class AudioHapticPocAdapter(private val context: Context) {
             .build()
 
         val isTick = cue == UiTactileCue.SOFT_TICK
-        // Keep switch chimes and short ticks on separate slots so a quick tick doesn't cut off a chime.
         releaseUiCueSlot(isTick)
 
         runCatching {
@@ -396,7 +514,7 @@ class AudioHapticPocAdapter(private val context: Context) {
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(QuietieSoundSynthesizer.SAMPLE_RATE)
+                        .setSampleRate(QuietieSoundSynthesizer.UI_CUE_SAMPLE_RATE)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build(),
                 )
@@ -408,7 +526,7 @@ class AudioHapticPocAdapter(private val context: Context) {
             track.setVolume(decision.gain.coerceIn(0.05f, 1.0f))
             track.play()
 
-            val durationMs = ((pcm.size.toLong() * 1000L) / QuietieSoundSynthesizer.SAMPLE_RATE) + 120L
+            val durationMs = ((pcm.size.toLong() * 1000L) / QuietieSoundSynthesizer.UI_CUE_SAMPLE_RATE) + 120L
             synchronized(uiCueLock) {
                 val releaseTask = uiCueExecutor.schedule(
                     { releaseSpecificUiTrack(track, isTick) },
@@ -1128,6 +1246,8 @@ class AudioHapticPocAdapter(private val context: Context) {
         activeMediaPlayer = null
         releaseUiCueSlot(isTick = false)
         releaseUiCueSlot(isTick = true)
+        runCatching { mediaSoundPool?.autoPause() }
+        runCatching { notifSoundPool?.autoPause() }
         abandonAudioFocus()
     }
 

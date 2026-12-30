@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -722,61 +725,75 @@ fun OnboardingPreviewView(
                                     ) {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             recommended.forEachIndexed { index, app ->
-                                                val isAdded = app.id in existingIds
-                                                val behaviorText = when (app.behavior) {
-                                                    AlertBehavior.RING -> strings.behaviorRing
-                                                    AlertBehavior.VIBRATE -> strings.behaviorVibrate
-                                                    AlertBehavior.SILENT -> strings.behaviorSilent
-                                                    AlertBehavior.DEFAULT -> strings.systemDefault
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable {
-                                                            if (isAdded) onRemoveApp(app.id) else onQuickAddApp(app)
-                                                        }
-                                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                        .testTag("on03_app_${app.id}"),
-                                                ) {
+                                                key(app.id) {
+                                                    val isAdded = app.id in existingIds
+                                                    val behaviorText = when (app.behavior) {
+                                                        AlertBehavior.RING -> strings.behaviorRing
+                                                        AlertBehavior.VIBRATE -> strings.behaviorVibrate
+                                                        AlertBehavior.SILENT -> strings.behaviorSilent
+                                                        AlertBehavior.DEFAULT -> strings.systemDefault
+                                                    }
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        modifier = Modifier.weight(1f),
-                                                    ) {
-                                                        DimensionalAppIcon(app = app)
-                                                        Spacer(modifier = Modifier.width(12.dp))
-                                                        Column {
-                                                            Text(
-                                                                text = app.name,
-                                                                style = MaterialTheme.typography.bodyLarge.copy(
-                                                                    fontSize = 15.5.sp,
-                                                                    fontWeight = FontWeight.Medium,
-                                                                ),
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                            Text(
-                                                                text = if (isAdded) {
-                                                                    tr("Allowed · $behaviorText", "已允许 · $behaviorText", "已允許 · $behaviorText")
-                                                                } else {
-                                                                    tr("Tap to allow", "轻点允许提醒", "輕點允許提醒")
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .defaultMinSize(minHeight = 56.dp)
+                                                            .toggleable(
+                                                                value = isAdded,
+                                                                role = Role.Checkbox,
+                                                                onValueChange = { shouldAllow ->
+                                                                    if (shouldAllow) onQuickAddApp(app) else onRemoveApp(app.id)
                                                                 },
-                                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                                    fontSize = 13.sp,
-                                                                    fontWeight = FontWeight.Normal,
-                                                                ),
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             )
+                                                            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                                            .testTag("on03_app_${app.id}"),
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier.weight(1f),
+                                                        ) {
+                                                            DimensionalAppIcon(app = app)
+                                                            Spacer(modifier = Modifier.width(12.dp))
+                                                            Column {
+                                                                Text(
+                                                                    text = app.name,
+                                                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                                                        fontSize = 15.5.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                    ),
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                                Text(
+                                                                    text = if (isAdded) {
+                                                                        tr("Allowed · $behaviorText", "已允许 · $behaviorText", "已允許 · $behaviorText")
+                                                                    } else {
+                                                                        tr("Tap to allow", "轻点允许提醒", "輕點允許提醒")
+                                                                    },
+                                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                                        fontSize = 13.sp,
+                                                                        fontWeight = FontWeight.Normal,
+                                                                    ),
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                            }
+                                                        }
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier
+                                                                .size(48.dp)
+                                                                .testTag("on03_app_checkbox_${app.id}"),
+                                                        ) {
+                                                            QuietieCheckbox(checked = isAdded)
                                                         }
                                                     }
-                                                    QuietieCheckbox(checked = isAdded)
-                                                }
-                                                if (index < recommended.lastIndex) {
-                                                    HorizontalDivider(
-                                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
-                                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                                    )
+                                                    if (index < recommended.lastIndex) {
+                                                        HorizontalDivider(
+                                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1570,9 +1587,9 @@ fun OnboardingPreviewView(
                             )
                             Text(
                                 text = tr(
-                                    "1-tap system confirmation · Advances automatically",
-                                    "仅需 1 步系统确认 · 开启后自动进入下一步",
-                                    "僅需 1 步系統確認 · 開啟後自動進入下一步",
+                                    "Tap Quietie, then Set as default · Advances automatically",
+                                    "轻点 Quietie，再点「设为默认」· 开启后自动进入下一步",
+                                    "輕點 Quietie，再點「設為預設」· 開啟後自動進入下一步",
                                 ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

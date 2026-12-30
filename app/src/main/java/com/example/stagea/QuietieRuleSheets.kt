@@ -163,13 +163,20 @@ fun AddAppsSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column {
-                                    Text(app.name, style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        tr("Installed app", "已安装应用", "已安裝應用"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    DimensionalAppIcon(app = app)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(app.name, style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            tr("Installed app", "已安装应用", "已安裝應用"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                                 QuietieCheckbox(checked = chosen)
                             }

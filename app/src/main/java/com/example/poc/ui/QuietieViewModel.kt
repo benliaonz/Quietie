@@ -49,6 +49,7 @@ import com.example.poc.platform.QuietiePocCoordinator
 import com.example.poc.platform.QuietieWidgetLocale
 import com.example.stagea.AlertBehavior
 import com.example.stagea.EntitlementPreviewMode
+import com.example.stagea.InstalledAppIconCache
 import com.example.stagea.OtherRulePolicy
 import com.example.stagea.PreviewActivityRecord
 import com.example.stagea.PreviewAppRule
@@ -243,6 +244,7 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
             coordinator.refreshActiveDndPolicyIfQuiet()
             coordinator.syncExternalSurfaces(coordinator.stateStore.readSnapshot())
             refreshProbesInternal()
+            coordinator.audioHapticAdapter.warmUpUiCues()
             autoHealStaleRuleOnUnsupportedOemIfNeeded()
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -397,6 +399,8 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadLauncherApps() {
         val installed = coordinator.appsContactsAdapter.queryLauncherApps()
+        val iconPairs = installed.map { it.packageName to it.resolveInfo }
+        InstalledAppIconCache.registerLauncherApps(iconPairs)
         _discoveredLauncherApps.value = installed.take(60).map { app ->
             PreviewAppRule(
                 id = app.packageName,
@@ -407,6 +411,9 @@ class QuietieViewModel(application: Application) : AndroidViewModel(application)
                 soundName = "System Default",
                 hapticName = "Double Tap",
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            InstalledAppIconCache.preload(getApplication(), iconPairs)
         }
     }
 

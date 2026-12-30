@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Process
@@ -17,6 +18,7 @@ import androidx.core.content.ContextCompat
 data class InstalledLauncherApp(
     val packageName: String,
     val label: String,
+    val resolveInfo: ResolveInfo? = null,
 )
 
 data class PickedContactRecord(
@@ -59,7 +61,7 @@ class InstalledAppsAndContactsAdapter(private val context: Context) {
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                 if (pkg == context.packageName) return@mapNotNull null
                 val label = info.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrBlank() } ?: pkg
-                InstalledLauncherApp(packageName = pkg, label = label)
+                InstalledLauncherApp(packageName = pkg, label = label, resolveInfo = info)
             }
             .distinctBy { it.packageName }
             .sortedBy { it.label.lowercase() }

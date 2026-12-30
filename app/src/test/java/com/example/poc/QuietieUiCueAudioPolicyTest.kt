@@ -116,12 +116,13 @@ class QuietieUiCueAudioPolicyTest {
     @Test
     fun synthesizedUiCueHasSilentLeadInAndTailPadding() {
         val spec = QuietieSoundSynthesizer.uiSwitchToQuietSpec
-        val raw = QuietieSoundSynthesizer.synthesizePcm16(spec)
         val padded = QuietieSoundSynthesizer.synthesizeUiCuePcm16(spec)
-        val expectedLead = (0.020 * QuietieSoundSynthesizer.SAMPLE_RATE).toInt()
-        val expectedTail = (0.024 * QuietieSoundSynthesizer.SAMPLE_RATE).toInt()
+        val sr = QuietieSoundSynthesizer.UI_CUE_SAMPLE_RATE
+        val expectedCore = (spec.durationSec * sr).toInt()
+        val expectedLead = (0.028 * sr).toInt()
+        val expectedTail = (0.032 * sr).toInt()
 
-        assertEquals(raw.size + expectedLead + expectedTail, padded.size)
+        assertEquals(expectedCore + expectedLead + expectedTail, padded.size)
         for (i in 0 until expectedLead) {
             assertEquals("Expected silent lead-in sample $i", 0, padded[i].toInt())
         }

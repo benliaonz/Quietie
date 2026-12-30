@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.quietie.vnkxpw"
     minSdk = 35
     targetSdk = 36
-    versionCode = 34
-    versionName = "1.0.34"
+    versionCode = 37
+    versionName = "37.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

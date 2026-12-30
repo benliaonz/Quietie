@@ -1,6 +1,7 @@
 package com.example.poc.platform
 
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -38,6 +39,7 @@ data class SynthesizedAudioSpec(
 object QuietieSoundSynthesizer {
 
     const val SAMPLE_RATE = 44_100
+    const val UI_CUE_SAMPLE_RATE = 48_000
     private const val MAX_PEAK_AMPLITUDE = 0.62
 
     val notificationTones: List<SynthesizedAudioSpec> = listOf(
@@ -182,16 +184,69 @@ object QuietieSoundSynthesizer {
     }
 
     /**
-     * Wraps [synthesizePcm16] with a brief silent lead-in (20ms) and tail (24ms)
-     * so UI button chimes wake idle audio paths smoothly without clipping or end pops,
-     * while adding no perceptible tap latency.
+     * Synthesizes a silky-smooth UI cue at Android's native 48 kHz mixer rate:
+     * - Raised-cosine attack (18ms) eliminates linear-ramp onset edges.
+     * - Raised-cosine tail fade-out (45ms) guarantees zero end pop.
+     * - Brief silent lead-in (28ms) and tail (32ms) wake idle speaker paths cleanly
+     *   without perceptible tap latency.
+     * - Gentle peak normalization (0.55) keeps taps warm and unhurried.
      */
     fun synthesizeUiCuePcm16(spec: SynthesizedAudioSpec): ShortArray {
-        val core = synthesizePcm16(spec)
-        val leadInSamples = (0.020 * SAMPLE_RATE).roundToInt()
-        val tailSamples = (0.024 * SAMPLE_RATE).roundToInt()
-        val padded = ShortArray(leadInSamples + core.size + tailSamples)
-        System.arraycopy(core, 0, padded, leadInSamples, core.size)
+        val sr = UI_CUE_SAMPLE_RATE
+        val coreSamples = (spec.durationSec * sr).roundToInt().coerceAtLeast(1024)
+        val buffer = DoubleArray(coreSamples)
+        val attackSec = if (spec.durationSec < 0.2) 0.008 else 0.018
+
+        spec.notesHz.forEachIndexed { idx, freq ->
+            val startSample = (idx * spec.noteStepSec * sr).roundToInt()
+            if (startSample >= coreSamples) return@forEachIndexed
+            val remaining = coreSamples - startSample
+            for (i in 0 until remaining) {
+                val t = i.toDouble() / sr
+                val attackEnv = if (t < attackSec) {
+                    0.5 * (1.0 - cos(PI * t / attackSec))
+                } else {
+                    1.0
+                }
+                val decayEnv = exp(-spec.decayRate * t)
+                val env = attackEnv * decayEnv
+                if (env < 0.0004 && t > attackSec) break
+
+                val fundamental = sin(2.0 * PI * freq * t)
+                val overtone2 = sin(2.0 * PI * (freq * 2.0) * t) * spec.harmonicRatio
+                val overtone3 = sin(2.0 * PI * (freq * 3.0) * t) * (spec.harmonicRatio * 0.30)
+                buffer[startSample + i] += (fundamental + overtone2 + overtone3) * env
+            }
+        }
+
+        val fadeInSamples = (0.008 * sr).roundToInt().coerceAtMost(coreSamples / 4)
+        val fadeOutSamples = (0.045 * sr).roundToInt().coerceAtMost(coreSamples / 3)
+        for (i in 0 until fadeInSamples) {
+            val w = 0.5 * (1.0 - cos(PI * i.toDouble() / fadeInSamples))
+            buffer[i] *= w
+        }
+        for (i in 0 until fadeOutSamples) {
+            val idx = coreSamples - 1 - i
+            val w = 0.5 * (1.0 - cos(PI * i.toDouble() / fadeOutSamples))
+            buffer[idx] *= w
+        }
+
+        var maxAbs = 0.0
+        for (v in buffer) {
+            val a = kotlin.math.abs(v)
+            if (a > maxAbs) maxAbs = a
+        }
+        val targetPeak = 0.55
+        val gain = if (maxAbs > 1e-6) (targetPeak / maxAbs) else 0.0
+
+        val leadInSamples = (0.028 * sr).roundToInt()
+        val tailSamples = (0.032 * sr).roundToInt()
+        val padded = ShortArray(leadInSamples + coreSamples + tailSamples)
+        for (i in 0 until coreSamples) {
+            val scaled = (buffer[i] * gain * Short.MAX_VALUE).roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            padded[leadInSamples + i] = scaled.toShort()
+        }
         return padded
     }
 

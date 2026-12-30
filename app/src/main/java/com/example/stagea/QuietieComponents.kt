@@ -1151,12 +1151,22 @@ fun DimensionalAppIcon(
     app: PreviewAppRule,
     modifier: Modifier = Modifier,
 ) {
+    val realIcon = rememberInstalledAppIcon(app.id)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(38.dp)
             .clip(RoundedCornerShape(10.dp)),
     ) {
+        if (realIcon != null) {
+            Image(
+                bitmap = realIcon,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            return@Box
+        }
         when (app.id) {
             "whatsapp" -> {
                 Canvas(modifier = Modifier.fillMaxSize()) {

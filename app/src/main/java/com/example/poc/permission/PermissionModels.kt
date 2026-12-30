@@ -691,7 +691,7 @@ object PermissionVerificationGate {
                 levelAPermission = if (state == PermissionState.NOT_REQUIRED) VerificationLayerStatus.NOT_APPLICABLE else VerificationLayerStatus.FAILED,
                 levelBServiceOrRule = VerificationLayerStatus.PENDING,
                 levelCFunctional = VerificationLayerStatus.USER_ASSISTED,
-                levelADetail = "Enable via 1-tap Android Caller ID & spam role dialog",
+                levelADetail = "Select Quietie and tap Set as default in Android's dialog",
                 levelBDetail = "Required when setting contacts to Vibrate or Silent",
                 levelCDetail = "Real cellular call test required",
             ),
